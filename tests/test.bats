@@ -48,7 +48,7 @@ health_checks() {
   # deploy runs: without options it lists them and fails.
   run ddev drupito deploy
   assert_failure
-  assert_output --partial "Create a tag on the build"
+  assert_output --partial "Create a deployable tag"
 }
 
 teardown() {

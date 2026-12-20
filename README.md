@@ -51,14 +51,20 @@ The following examples demonstrate how to use the commands. The same flags can b
 | `ddev drupito deploy --branch` | Build the current branch onto `<current branch>-build` |
 | `ddev drupito deploy --test` | Build and verify, then discard the result |
 
-Options of `deploy`:
+`deploy` does one or more of these:
 
 | Option | Description |
 | ------ | ----------- |
-| `--tag[=NAME]` | Create the tag NAME on the build commit. Without NAME: `YYYYMMDDHHMMSS-build` (UTC). Drupito's live environment deploys tags. |
-| `--branch[=NAME]` | Commit the build on the branch NAME. Without NAME: `<current branch>-build`. |
-| `--test` | Build and verify, then discard the result. |
-| `--set-remote=NAME` | Remember NAME as the Git remote builds are pushed to. |
+| `--tag[=NAME]` | Create a deployable tag NAME. Without NAME: `YYYYMMDDHHMMSS-build` (UTC). Drupito's live environment deploys tags. |
+| `--branch[=NAME]` | Create a deployable branch NAME. Without NAME: `<current branch>-build`. |
+| `--test` | Validate a deployment: build and verify, then discard the result. |
+| `--set-remote=NAME` | Set NAME as the Git remote deployments are pushed to. |
+| `--push` | Push the last deployment's branch and tag to that remote. |
+
+Options for `--tag`, `--branch` and `--test`:
+
+| Option | Description |
+| ------ | ----------- |
 | `--message=TEXT` | First line of the commit message. |
 | `--ignore-untracked` | Build even when there are untracked files. They are not included in the build. |
 | `--lenient` | Do not throw an error even when a submodule's folder is empty. |

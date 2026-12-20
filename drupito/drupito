@@ -3,128 +3,115 @@
 
 /**
  * @file
- * The Drupito command line tool.
+ * MVP command line tool for Drupito.
  *
- *   drupito deploy [options]   Build the checked-out branch into a commit
- *                              Drupito can host.
+ *   drupito deploy [options]   Build HEAD into a deployable branch/tag.
  *
  * deploy
  * ------
  *
- * Drupito deploys a tag exactly as committed and never runs
- * `composer install`, so vendor/, core and contrib must be in Git as plain
- * files. The source branch keeps ignoring them: the build goes on its own
- * tag or branch, and nothing in this checkout changes.
+ * Creates a new branch and/or tag based off of the checked-out branch, for
+ * deployment to Drupito's easy, affordable, consumer-friendly Drupal host.
  *
  * The command:
- *   1. Checks the project: project root, a source branch checked out, nothing
- *      uncommitted, and drush/drush in `require` (Drupito runs the site's own
- *      vendor/bin/drush).
- *   2. Checks out the branch's last commit into a temporary folder, adds what
- *      that commit lacks (a composer.json or composer.lock kept out of Git,
- *      and the files of its submodules), and runs
- *      `composer install --no-dev --prefer-dist` there. When settings.php is
- *      not in Git, the build gets the local one, or a copy of
- *      default.settings.php when there is none.
- *   3. Removes every nested `.git`. A nested `.git` makes Git store a pointer
- *      (gitlink) instead of the files. Also removes the text files that
- *      describe the installed software: Drupal core's *.txt other than
- *      LICENSE.txt, INSTALL.<database>.md|txt anywhere, and CHANGELOG, INSTALL,
- *      UPDATE and similar .md|.txt files under the web root.
- *   4. Stages every file in the temporary folder, ignored or not: all of them
- *      came from the source commit or from the install, including whatever
- *      Composer's `post-install-cmd` scripts built.
- *   5. Verifies the result and commits it: with --branch on the build
- *      branch, after its previous build, and with --tag under that tag.
+ *   1. Runs `composer install --no-dev --prefer-dist` in a temporary worktree.
+ *   2. Creates a new branch (if --branch) or tag (if --tag) which includes 
+ *      committed composer build artifacts and settings.php.
+ *   3. Advises you to push the branch or tag to your remote (for deployment to
+ *      drupito).
  *
  * Run it from the project root:
- *   ddev drupito deploy [options]         (DDEV add-on)
- *   vendor/bin/drupito deploy [options]   (Composer package drupito/cli)
+ *   ddev drupito deploy [options]         (via DDEV add-on)
+ *   vendor/bin/drupito deploy [options]   (via Composer package drupito/cli)
  *
- * Options, of which at least one of the first three is required:
- *   --tag[=NAME]     Create the tag NAME on the build commit. Without NAME, the
- *                    tag is the UTC time: YYYYMMDDHHMMSS-build.
- *   --branch[=NAME]  Commit the build on the branch NAME. Without NAME, the
- *                    branch is `<source branch>-build`.
- *   --test           Build and verify, then discard the result.
+ * What to do, one or more of:
+ *   --tag[=NAME]     Create a deployable tag NAME. Without NAME, the tag is the
+ *                    UTC time: YYYYMMDDHHMMSS-build.
+ *   --branch[=NAME]  Create a deployable branch NAME. Without NAME, the branch
+ *                    is `<source branch>-build`.
+ *   --test           Validate a deployment: build and verify, then discard the
+ *                    result.
+ *   --set-remote=NAME
+ *                    Set NAME as the Git remote deployments are pushed to.
+ *   --push           Push the last deployment's branch and tag to that remote.
+ *
+ * Options for --tag, --branch and --test:
  *   --message=TEXT   First line of the commit message.
  *   --ignore-untracked
- *                    Build even when there are untracked files. They are not
- *                    in the last commit, so they are not in the build.
- *   --lenient        Build even when a submodule's folder is empty, leaving
- *                    that submodule out of the build.
- *   --set-remote=NAME
- *                    Remember NAME as the Git remote builds are pushed to.
- *                    Passed without any of the first three, that is all the
- *                    command does.
+ *                    Build even when there are untracked files. Do not include
+ *                    them in the build.
+ *   --lenient        Do not throw an error even when a submodule's folder is empty.
  *
- * A program that runs this command reads what to push from the repository's
- * local Git config, with `git config --get`:
- *   drupito.lastBuildTag     The tag this run created.
- *   drupito.lastBuildBranch  The build branch this run committed on.
+ * What --push pushes is kept in the repository's local Git config, which other
+ * programs can read with `git config --get`:
+ *   drupito.lastBuildTag     The tag the last build created.
+ *   drupito.lastBuildBranch  The build branch the last build committed on.
  *   drupito.remoteName       The remote to push to: the one given with
- *                            --set-remote, otherwise the one chosen by the
- *                            first build that could choose one.
- * The first two are removed when the command starts and set only once the
- * build is committed, each only when the run created that tag or branch.
- * drupito.remoteName is kept from run to run.
+ *                            --set-remote.
+ * drupito.lastBuildTag and drupito.lastBuildBranch are cleared when a build
+ * starts (before being repopulated as needed).
  *
- * Naming the command
- * ------------------
- *
- * The environment variable DRUPITO_COMMAND names the command the user runs
- * this file with, for the examples in the messages: the DDEV add-on sets it
- * to `ddev drupito`. Without it they show `vendor/bin/drupito`.
- *
- * The DDEV add-on copies this file to .ddev/drupito/. The marker below lets
- * DDEV update and remove that copy:
+ * The marker below lets DDEV update and remove its copy of this file:
  * #ddev-generated
  */
 
 declare(strict_types=1);
 
 /**
- * Formats what the script tells the user.
- *
- * Every message is a marked headline, optionally followed by indented lines.
+ * Formats messages for the user: a headline, then indented lines.
  */
 final class DrupitoBuildMessage {
 
-  private const INDENT = '    ';
-
-  /**
-   * Shown wherever --tag is the way forward.
-   */
   public const TAGS_FOR_LIVE = 'Deploying to the live environment? Drupito requires a TAG for that: use --tag.';
 
-  /**
-   * TAGS_FOR_LIVE as a line under a fix.
-   */
   public const TAGS_FOR_LIVE_NOTE = 'NOTE: ' . self::TAGS_FOR_LIVE;
 
   /**
-   * @param string $problem
-   *   One line saying what is wrong.
-   * @param list<string> $details
-   *   Lines shown under the problem; '' for a blank line.
-   * @param string|null $fix
-   *   One line saying what to do about it.
-   * @param list<string> $fixLines
-   *   Lines shown under the fix, such as the command to run.
-   * @param list<string> $examples
-   *   Commands that would carry out the fix.
+   * Returns an error: the problem, then optionally how to fix it and examples.
    */
   public static function error(string $problem, array $details = [], ?string $fix = NULL, array $fixLines = [], array $examples = []): string {
-    return self::block('*** ERROR', $problem, $details)
-      . ($fix === NULL ? '' : self::block('>>> TO FIX', $fix, $fixLines))
-      . ($examples === [] ? '' : "\n>>> " . (count($examples) === 1 ? 'EXAMPLE' : 'EXAMPLES') . ":\n\n" . self::indent($examples));
+    $message = self::block('*** ERROR', $problem, $details);
+    if ($fix !== NULL) {
+      $message .= self::block('>>> TO FIX', $fix, $fixLines);
+    }
+    if ($examples !== []) {
+      $label = count($examples) === 1 ? 'EXAMPLE' : 'EXAMPLES';
+      $message .= "\n>>> $label:\n\n" . self::indent($examples);
+    }
+    return $message;
+  }
+
+  public static function success(string $result, array $details = []): string {
+    return self::block('*** SUCCESS', $result, $details);
+  }
+
+  public static function nextStep(string $action, array $lines = []): string {
+    return self::block('>>> NEXT', $action, $lines);
+  }
+
+  public static function note(string $note, array $details = []): string {
+    return self::block('*** NOTE', $note, $details);
   }
 
   /**
-   * Returns the command the user runs this file with, without a subcommand.
+   * Returns the lines indented, each on its own line.
+   */
+  public static function indent(array $lines): string {
+    $text = '';
+    foreach ($lines as $line) {
+      $text .= rtrim('    ' . $line) . "\n";
+    }
+    return $text;
+  }
+
+  private static function block(string $label, string $headline, array $lines): string {
+    return "\n$label: $headline\n" . ($lines === [] ? '' : "\n" . self::indent($lines));
+  }
+
+  /**
+   * Returns the command the user runs this file with.
    *
-   * Whatever runs the file on the user's behalf names itself in
-   * DRUPITO_COMMAND.
+   * The DDEV add-on sets DRUPITO_COMMAND to `ddev drupito`.
    */
   public static function baseCommand(): string {
     $command = getenv('DRUPITO_COMMAND');
@@ -138,102 +125,69 @@ final class DrupitoBuildMessage {
     return self::baseCommand() . ' deploy';
   }
 
-  /**
-   * @param list<string> $details
-   */
-  public static function success(string $result, array $details = []): string {
-    return self::block('*** SUCCESS', $result, $details);
-  }
-
-  /**
-   * @param list<string> $lines
-   */
-  public static function nextStep(string $action, array $lines = []): string {
-    return self::block('>>> NEXT', $action, $lines);
-  }
-
-  /**
-   * @param list<string> $details
-   */
-  public static function note(string $note, array $details = []): string {
-    return self::block('*** NOTE', $note, $details);
-  }
-
-  /**
-   * Returns the lines indented, each on its own line.
-   *
-   * @param list<string> $lines
-   */
-  public static function indent(array $lines): string {
-    return implode('', array_map(static fn(string $line): string => rtrim(self::INDENT . $line) . "\n", $lines));
-  }
-
-  /**
-   * @param list<string> $lines
-   */
-  private static function block(string $label, string $headline, array $lines): string {
-    return "\n$label: $headline\n" . ($lines === [] ? '' : "\n" . self::indent($lines));
-  }
-
 }
 
 /**
- * Thrown when a check fails or a command exits with an error.
- *
- * Its message is the formatted error, ready to print.
+ * An error to show the user. Its message is formatted, ready to print.
  */
 final class DrupitoBuildException extends RuntimeException {
 
   /**
-   * @param list<string> $details
-   * @param list<string> $fixLines
-   * @param list<string> $examples
-   *
    * @see DrupitoBuildMessage::error()
    */
-  public function __construct(string $problem, array $details = [], ?string $fix = NULL, array $fixLines = [], array $examples = []) {
-    parent::__construct(DrupitoBuildMessage::error($problem, $details, $fix, $fixLines, $examples));
+  public function __construct(string $problem, array $details = [], ?string $fix = NULL, array $fixLines = [], array $examples = [], int $exitCode = 1) {
+    parent::__construct(DrupitoBuildMessage::error($problem, $details, $fix, $fixLines, $examples), $exitCode);
+  }
+
+  /**
+   * Returns the error for a command line that cannot be understood.
+   */
+  public static function usage(string $problem, string $fix, array $fixLines = [], array $examples = []): self {
+    return new self($problem, [], $fix, $fixLines, $examples, 2);
   }
 
 }
 
 /**
- * Builds the checked-out branch and commits the result on its build branch.
+ * Builds a new tag or branch in a git worktree from the checked-out branch.
  */
 final class DrupitoBuildCommitter {
 
   /**
-   * Ends the generated name of a build branch or tag.
+   * Suffix of the default branch and tag names.
    */
   private const BUILD_SUFFIX = '-build';
 
-  /**
-   * Commit message trailer naming the source commit a build was made from.
-   */
-  private const SOURCE_TRAILER = 'Drupito-Source';
+  private const DRUPITO_COMMIT_IDENTIFIER = 'Drupito-CLI-Source';
 
-  /**
-   * Local Git config keys naming what the last run created.
-   */
-  public const CONFIG_LAST_BUILD_TAG = 'drupito.lastBuildTag';
+  private const CONFIG_LAST_BUILD_TAG = 'drupito.lastBuildTag';
 
-  public const CONFIG_LAST_BUILD_BRANCH = 'drupito.lastBuildBranch';
+  private const CONFIG_LAST_BUILD_BRANCH = 'drupito.lastBuildBranch';
 
-  /**
-   * Local Git config key naming the remote builds are pushed to.
-   */
   private const CONFIG_REMOTE_NAME = 'drupito.remoteName';
 
   /**
-   * Path segments of files the DDEV web container does not get.
-   *
-   * Mutagen leaves them out, so Git there reports committed ones as deleted.
+   * Files to exclude from deployment.
    */
-  private const NOT_SYNCED_NAMES = ['.DS_Store', '.idea'];
+  private const EXCLUDED_FILE_NAMES = [
+    '.DS_Store', '.idea', // both not-synced by DDEV mutagen 
+    'AUTHORS.txt', 'AUTHORS.md',
+    'CHANGELOG.txt', 'CHANGELOG.md',
+    'INSTALL.txt', 'INSTALL.md',
+    'MAINTAINERS.txt', 'MAINTAINERS.md',
+    'PATCHES.txt', 'PATCHES.md',
+    'TESTING.txt', 'TESTING.md',
+    'UPDATE.txt', 'UPDATE.md',
+  ];
 
   /**
-   * Drupito's limit on a tag or branch name.
+   * Folders to exclude from deployment.
+   *
+   * With a leading "/": that path from the repository root. Without: a folder
+   * of that name anywhere.
    */
+  private const EXCLUDED_DIRS = ['.ddev'];
+
   private const NAME_MAX_LENGTH = 20;
 
   private const GITLINK_MODE = '160000';
@@ -242,59 +196,42 @@ final class DrupitoBuildCommitter {
 
   private const MAX_LISTED = 20;
 
-  /**
-   * Names of the .md and .txt files removed from the web root.
-   */
-  private const DOCUMENTATION_FILE_NAMES = [
-    'AUTHORS',
-    'CHANGELOG',
-    'CONDUCT',
-    'CONTRIBUTING',
-    'INSTALL',
-    'MAINTAINERS',
-    'PATCHES',
-    'TESTING',
-    'UPDATE',
-  ];
-
-  /**
-   * The decoded root composer.json.
-   */
   private readonly array $composerJson;
 
-  /**
-   * The tag to create, or NULL.
-   */
   private readonly ?string $buildTag;
+
+  private string $sourceBranch;
+
+  private ?string $buildBranch;
 
   /**
    * @param string|null $tag
-   *   The tag to create, '' to name it after the current time, NULL for none.
+   *   Name of the tag to create. '' for default, NULL to skip tag creation.
    * @param string|null $branch
-   *   The branch to commit on, '' for the source branch's own build branch,
-   *   NULL for none.
+   *   Name of the branch to create. '' for default, NULL to skip branch creation.
    * @param string|null $remote
-   *   The remote to remember as the one builds are pushed to, or NULL.
+   *   The remote expected to be used for pushing, set via --set-remote.
    * @param string $commandWithOptions
-   *   The command this run was started with, for examples of running it again.
+   *   The command.
    */
   public function __construct(
     private readonly string $projectRoot,
     private readonly ?string $commitMessage,
     ?string $tag,
     private readonly ?string $branch,
-    private readonly bool $commit,
+    private readonly bool $test,
     private readonly bool $ignoreUntracked,
     private readonly bool $lenient,
     private readonly ?string $remote,
+    private readonly bool $push,
     private readonly string $commandWithOptions,
   ) {
     $composerFile = $projectRoot . '/composer.json';
     if (!is_file($composerFile) || !is_file($projectRoot . '/composer.lock')) {
       throw new DrupitoBuildException(
-        'composer.json and composer.lock are not both in this folder.',
-        fix: 'Run this from the project root, the folder that has both files.',
-        examples: ['cd ~/Sites/my-project && ' . DrupitoBuildMessage::command() . ' --test'],
+        'composer.json and composer.lock must be in the folder you run the command from.',
+        fix: 'Run this from the project root of a composer-managed project.',
+        examples: ['cd ~/Sites/my-project && ' . DrupitoBuildMessage::command() . ' --tag'],
       );
     }
     try {
@@ -303,28 +240,72 @@ final class DrupitoBuildCommitter {
     catch (JsonException $exception) {
       throw new DrupitoBuildException('composer.json is not valid JSON (' . $exception->getMessage() . ').', fix: 'Correct composer.json, then run this again.');
     }
-    // The date and time are not separated, to stay within NAME_MAX_LENGTH.
+    // No separator between date & time to fit in NAME_MAX_LENGTH.
     $this->buildTag = $tag === '' ? gmdate('YmdHis') . self::BUILD_SUFFIX : $tag;
   }
 
   /**
-   * Runs every step; returns the process exit code.
+   * Runs --set-remote and --push without building anything.
+   */
+  public function executeWithoutBuild(): int {
+    if ($this->remote !== NULL) {
+      $this->checkRemoteName();
+      $this->saveRemoteName();
+      echo DrupitoBuildMessage::success("$this->remote saved as the remote the user should push builds to.", ['Nothing was built.']);
+    }
+    if ($this->push) {
+      $this->push();
+    }
+    return 0;
+  }
+
+  /**
+   * Checks, builds and commits; returns the process exit code.
    */
   public function execute(): int {
-    $this->step('Checking the project');
-    $sourceBranch = $this->getSourceBranch();
-    $buildBranch = $this->branch === '' ? $sourceBranch . self::BUILD_SUFFIX : $this->branch;
-    $this->checkProject($sourceBranch, $buildBranch);
+    // Before anything else: there is no point building what cannot be pushed.
     if ($this->remote !== NULL) {
-      $this->saveRemoteName($this->remote);
+      $this->checkRemoteName();
+      $this->saveRemoteName();
     }
-    $sourceCommit = trim($this->run(['git', 'rev-parse', 'HEAD'])['stdout']);
-    $previousBuild = $this->findPreviousBuild($sourceBranch, $buildBranch);
+    elseif ($this->push) {
+      $this->getPushRemote();
+    }
+    foreach ([self::CONFIG_LAST_BUILD_TAG, self::CONFIG_LAST_BUILD_BRANCH] as $key) {
+      $this->tryGit(['config', '--local', '--unset-all', $key]);
+    }
 
-    $this->step('Checking out ' . $sourceBranch . ' into a temporary folder');
+    $this->step('Validating the project');
+    $this->sourceBranch = $this->getSourceBranch();
+    $this->buildBranch = $this->branch === '' ? $this->sourceBranch . self::BUILD_SUFFIX : $this->branch;
+    $this->checkProject();
+    $sourceCommit = $this->git(['rev-parse', 'HEAD']);
+    $remote = $this->getRemoteName();
+    $previousBuild = $this->findPreviousBuild($remote);
+    if ($this->push) {
+      $this->checkPushAccess($remote, $previousBuild);
+    }
+
+    $this->step('Building from ' . $this->sourceBranch . ' in a separate git worktree');
     $buildDir = $this->createBuildDir($sourceCommit);
     try {
-      return $this->build($buildDir, $sourceBranch, $sourceCommit, $buildBranch, $previousBuild);
+      $this->install($buildDir);
+      $this->stage($buildDir, $previousBuild);
+
+      $problems = $this->findProblems($buildDir);
+      if ($problems !== []) {
+        fwrite(STDERR, implode('', $problems) . DrupitoBuildMessage::note('Nothing was committed.'));
+        return 1;
+      }
+      if ($this->test) {
+        echo DrupitoBuildMessage::success('The build passed every check.', ['Nothing was committed (--test).']);
+        return 0;
+      }
+
+      $this->step('Looks good! Committing.');
+      $buildCommit = $this->commit($buildDir, $sourceCommit, $previousBuild);
+      $this->publish($buildCommit, $remote);
+      return 0;
     }
     finally {
       $this->removeBuildDir($buildDir);
@@ -332,182 +313,221 @@ final class DrupitoBuildCommitter {
   }
 
   /**
-   * Installs, stages, verifies and commits inside the build folder.
-   *
-   * @param string|null $buildBranch
-   *   The branch to commit on, or NULL to leave the commit to the tag.
-   * @param string|null $previousBuild
-   *   The commit the new build follows, or NULL to follow the source commit.
+   * Fills the build folder with everything the deployed site needs.
    */
-  private function build(string $buildDir, string $sourceBranch, string $sourceCommit, ?string $buildBranch, ?string $previousBuild): int {
+  private function install(string $buildDir): void {
     $this->copyComposerFilesMissingFromGit($buildDir);
     $this->copySubmoduleFiles($this->projectRoot, $buildDir);
 
     $this->step('Installing production packages');
     $this->run(
       ['composer', 'install', '--no-dev', '--prefer-dist', '--optimize-autoloader', '--no-interaction'],
+      $buildDir,
       stream: TRUE,
-      directory: $buildDir,
       environment: $this->getComposerEnvironment(),
     );
-
     $this->createSettingsFileIfMissing($buildDir);
 
     $this->step('Removing nested .git');
     $this->removeNestedGit($buildDir);
 
-    $this->step('Removing documentation files');
-    $this->removeDocumentationFiles($buildDir);
+    $this->step('Removing files excluded from deployment');
+    $this->removeExcludedFiles($buildDir);
+  }
 
+  /**
+   * Stages every file in the build folder, on top of the previous build.
+   */
+  private function stage(string $buildDir, ?string $previousBuild): void {
     $this->step('Staging and verifying');
     if ($previousBuild !== NULL) {
-      $this->run(['git', 'reset', '--quiet', '--soft', $previousBuild], directory: $buildDir);
+      $this->git(['reset', '--quiet', '--soft', $previousBuild], $buildDir);
     }
-    foreach ($this->getIndexPaths(self::GITLINK_MODE, $buildDir) as $submodule) {
-      $this->run(['git', 'update-index', '--force-remove', '--', $submodule], directory: $buildDir);
+    $submodules = $this->getIndexPaths($buildDir)[self::GITLINK_MODE] ?? [];
+    if ($submodules !== []) {
+      $this->git(['update-index', '--force-remove', '--', ...$submodules], $buildDir);
     }
-    $this->run(['git', 'add', '--all', '--force'], directory: $buildDir);
-    $problems = $this->findProblems($buildDir);
-    if ($problems !== []) {
-      fwrite(STDERR, implode('', $problems) . DrupitoBuildMessage::note('Nothing was committed.'));
-      return 1;
-    }
+    $this->git(['add', '--all', '--force'], $buildDir);
+  }
 
-    if (!$this->commit) {
-      echo DrupitoBuildMessage::success('The build passed every check.', ['Nothing was committed (--test).']);
-      return 0;
+  /**
+   * Commits what is staged and returns the commit.
+   *
+   * When nothing changed since the previous build, that commit is returned.
+   */
+  private function commit(string $buildDir, string $sourceCommit, ?string $previousBuild): string {
+    if ($previousBuild !== NULL && $this->tryGit(['diff', '--cached', '--quiet'], $buildDir) !== NULL) {
+      echo "No changes since the last build; reusing its commit.\n";
+      return $previousBuild;
     }
+    $subject = $this->commitMessage ?? sprintf('Build %s at %s for Drupito', $this->sourceBranch, substr($sourceCommit, 0, 10));
+    $message = $subject . "\n\n" . self::DRUPITO_COMMIT_IDENTIFIER . ': ' . $sourceCommit;
+    $this->git(['commit', '--quiet', '--no-verify', '--allow-empty', '--message', $message], $buildDir);
+    return $this->git(['rev-parse', 'HEAD'], $buildDir);
+  }
 
-    $this->step('Committing');
-    $unchanged = $previousBuild !== NULL
-      && $this->run(['git', 'diff', '--cached', '--quiet'], mustSucceed: FALSE, directory: $buildDir)['exit'] === 0;
-    if ($unchanged) {
-      $buildCommit = $previousBuild;
-      echo "Nothing changed since the last build: its commit is reused.\n";
-    }
-    else {
-      $subject = $this->commitMessage ?? sprintf('Build %s at %s for Drupito', $sourceBranch, substr($sourceCommit, 0, 10));
-      $message = $subject . "\n\n" . self::SOURCE_TRAILER . ': ' . $sourceCommit;
-      $this->run(['git', 'commit', '--quiet', '--no-verify', '--allow-empty', '--message', $message], directory: $buildDir);
-      $buildCommit = trim($this->run(['git', 'rev-parse', 'HEAD'], directory: $buildDir)['stdout']);
-    }
-
+  /**
+   * Points the build branch and tag at the commit and says what to push.
+   */
+  private function publish(string $buildCommit, ?string $remote): void {
     $created = [];
-    if ($buildBranch !== NULL) {
-      $this->run(['git', 'update-ref', 'refs/heads/' . $buildBranch, $buildCommit, $this->resolveRef('refs/heads/' . $buildBranch) ?? '']);
-      $created[] = 'Branch:  ' . $buildBranch;
+    if ($this->buildBranch !== NULL) {
+      $ref = 'refs/heads/' . $this->buildBranch;
+      $this->git(['update-ref', $ref, $buildCommit, $this->resolveRef($ref) ?? '']);
+      $created[] = 'Branch:  ' . $this->buildBranch;
     }
     if ($this->buildTag !== NULL) {
-      $this->run(['git', 'tag', $this->buildTag, $buildCommit]);
+      $this->git(['tag', $this->buildTag, $buildCommit]);
       $created[] = 'Tag:     ' . $this->buildTag;
     }
-    $created[] = trim($this->run(['git', 'log', '-1', '--format=Commit:  %h  %s', $buildCommit])['stdout']);
-    $remote = $this->getRemoteName($sourceBranch);
-    $this->recordBuild($buildBranch, $remote, $created);
+    $created[] = $this->git(['log', '-1', '--format=Commit:  %h  %s', $buildCommit]);
+    $this->recordBuild($created);
     echo DrupitoBuildMessage::success('The build is committed.', $created);
 
-    $toPush = implode(' ', array_filter([$buildBranch, $this->buildTag], static fn(?string $name): bool => $name !== NULL));
-    echo DrupitoBuildMessage::nextStep(
-      $remote === NULL ? 'Push it to the remote Drupito reads (replace REMOTE):' : 'Push it:',
-      ['git push ' . ($remote ?? 'REMOTE') . ' ' . $toPush, ...($this->buildTag === NULL ? [] : ['', "Then deploy the tag $this->buildTag on Drupito."])],
-    );
-    if ($this->buildTag === NULL) {
-      echo DrupitoBuildMessage::note(DrupitoBuildMessage::TAGS_FOR_LIVE, ['Re-run the command with --tag to create one.']);
+    if ($this->push) {
+      $this->push();
+      return;
     }
-    return 0;
+    $push = ['git push ' . ($remote ?? 'REMOTE') . ' ' . trim("$this->buildBranch $this->buildTag")];
+    if ($this->buildTag !== NULL) {
+      $push[] = '';
+      $push[] = "Then deploy the tag $this->buildTag on Drupito.";
+    }
+    if ($remote === NULL) {
+      $push[] = '';
+      $push[] = 'To set the remote name going forward, run:';
+      $push[] = DrupitoBuildMessage::command() . ' --set-remote=NAME';
+    }
+    echo DrupitoBuildMessage::nextStep($remote === NULL ? 'Push it to your Drupito remote (replace REMOTE):' : 'Push it:', $push);
+    if ($this->buildTag === NULL) {
+      echo DrupitoBuildMessage::note('Deploying to the live environment?', ['Drupito requires a TAG for the live environment. Re-run the command with --tag to create one.']);
+    }
   }
 
   /**
-   * Remembers the remote given with --set-remote, without building anything.
-   *
-   * @return int
-   *   The process exit code.
+   * Pushes the last build's branch and tag to the saved remote.
    */
-  public function setRemoteOnly(): int {
-    $this->checkRemoteName((string) $this->remote);
-    $this->saveRemoteName((string) $this->remote);
-    echo DrupitoBuildMessage::success("The remote builds are pushed to is now $this->remote.", ['Nothing was built.']);
-    return 0;
-  }
-
-  private function saveRemoteName(string $remote): void {
-    $this->run(['git', 'config', '--local', self::CONFIG_REMOTE_NAME, $remote]);
-  }
-
-  /**
-   * Fails when the repository has no remote of that name.
-   */
-  private function checkRemoteName(string $remote): void {
-    $remotes = $this->getRemoteNames();
-    if (!in_array($remote, $remotes, TRUE)) {
+  private function push(): void {
+    $remote = $this->getPushRemote();
+    $branch = $this->tryGit(['config', '--local', '--get', self::CONFIG_LAST_BUILD_BRANCH]);
+    $tag = $this->tryGit(['config', '--local', '--get', self::CONFIG_LAST_BUILD_TAG]);
+    $names = array_values(array_filter([$branch, $tag], static fn(?string $name): bool => $name !== NULL && $name !== ''));
+    if ($names === []) {
+      $command = DrupitoBuildMessage::command();
       throw new DrupitoBuildException(
-        "--set-remote=$remote is not a remote of this repository.",
-        $remotes === [] ? ['This repository has no remotes.'] : ['Its remotes:', ...$remotes],
-        'Pass the name of an existing remote, or add the remote first.',
-        examples: ["git remote add $remote git@example.com:my-team/my-project.git"],
+        'There is no build to push.',
+        fix: 'Create a build first, or build and push in one go.',
+        examples: ["$command --tag=1.0.5 --push"],
       );
     }
+
+    $this->step("Pushing to $remote");
+    foreach ($names as $name) {
+      $this->run(['git', 'push', $remote, $name], stream: TRUE);
+    }
+    $pushed = array_filter([$branch ? 'Branch:  ' . $branch : NULL, $tag ? 'Tag:     ' . $tag : NULL]);
+    echo DrupitoBuildMessage::success("Pushed to $remote.", $pushed);
+    if ($tag) {
+      echo DrupitoBuildMessage::nextStep("Deploy the tag $tag on Drupito.");
+    }
+    else {
+      echo DrupitoBuildMessage::note('Deploying to the live environment?', ['Drupito requires a TAG for the live environment. Re-run the command with --tag to create one.']);
+    }
   }
 
   /**
-   * Records what the build created in the repository's local Git config.
+   * Fails when a dry-run push of the build's branch and tag is refused.
    *
-   * @param list<string> $created
-   *   The lines that name what was created, shown when recording fails.
+   * The build does not exist yet, so the dry run pushes the commit the build
+   * will follow: the previous build, or HEAD for a first build.
    */
-  private function recordBuild(?string $buildBranch, ?string $remote, array $created): void {
-    $values = [
-      self::CONFIG_LAST_BUILD_TAG => $this->buildTag,
-      self::CONFIG_LAST_BUILD_BRANCH => $buildBranch,
-      self::CONFIG_REMOTE_NAME => $remote === $this->getConfiguredRemoteName() ? NULL : $remote,
-    ];
-    foreach ($values as $key => $value) {
-      if ($value !== NULL && $this->run(['git', 'config', '--local', $key, $value], mustSucceed: FALSE)['exit'] !== 0) {
+  private function checkPushAccess(string $remote, ?string $previousBuild): void {
+    $this->step("Checking push access to $remote");
+    $refs = array_filter([
+      $this->buildBranch === NULL ? NULL : ($previousBuild ?? 'HEAD') . ':refs/heads/' . $this->buildBranch,
+      $this->buildTag === NULL ? NULL : 'HEAD:refs/tags/' . $this->buildTag,
+    ]);
+    foreach ($refs as $ref) {
+      $command = ['git', 'push', '--dry-run', '--quiet', $remote, $ref];
+      if ($this->run($command, mustSucceed: FALSE, stream: TRUE)['exit'] !== 0) {
+        $usesDdev = str_starts_with(DrupitoBuildMessage::baseCommand(), 'ddev ');
         throw new DrupitoBuildException(
-          "The build is committed, but $key could not be set in this repository's Git config.",
-          $created,
-          'Nothing needs building again. Push what was created, then check that .git/config can be written.',
+          "A test push to $remote failed.",
+          [implode(' ', $command), '', 'See its output above. Nothing was built.'],
+          $usesDdev
+            ? "You likely need to run 'ddev auth ssh' to authenticate before pushing. Alternatively, you can re-run the command without --push."
+            : "Check that you can push to $remote. Alternatively, you can re-run the command without --push.",
+          examples: $usesDdev ? ['ddev auth ssh'] : [],
         );
       }
     }
   }
 
   /**
+   * Returns the remote --push pushes to, or fails when none is saved.
+   */
+  private function getPushRemote(): string {
+    $remote = $this->getRemoteName();
+    if ($remote === NULL) {
+      throw new DrupitoBuildException(
+        'Set a target remote (e.g. --set-remote=origin) before running --push',
+        fix: 'Set the remote with --set-remote=NAME one time. Then re-run --push.',
+        examples: [DrupitoBuildMessage::command() . ' --set-remote=origin --push'],
+      );
+    }
+    return $remote;
+  }
+
+  /**
+   * Records what the build created in the repository's local Git config.
+   *
+   * @param string[] $created
+   *   The lines that name what was created, shown when recording fails.
+   */
+  private function recordBuild(array $created): void {
+    $values = [
+      self::CONFIG_LAST_BUILD_TAG => $this->buildTag,
+      self::CONFIG_LAST_BUILD_BRANCH => $this->buildBranch,
+    ];
+    foreach ($values as $key => $value) {
+      if ($value !== NULL && $this->tryGit(['config', '--local', $key, $value]) === NULL) {
+        throw new DrupitoBuildException(
+          "The build is committed, but $key could not be set in this repository's Git config.",
+          $created,
+          'You can manually push the created branch or tag. To avoid this in the future, check that .git/config is writable.',
+        );
+      }
+    }
+  }
+
+  private function saveRemoteName(): void {
+    $this->git(['config', '--local', self::CONFIG_REMOTE_NAME, $this->remote]);
+  }
+
+  /**
+   * Fails when the --set-remote remote does not exist.
+   */
+  private function checkRemoteName(): void {
+    $remotes = $this->getRemoteNames();
+    if (!in_array($this->remote, $remotes, TRUE)) {
+      throw new DrupitoBuildException(
+        "--set-remote=$this->remote is not a remote of this repository.",
+        $remotes === [] ? ['This repository has no remotes.'] : ['Available remotes:', ...$remotes],
+        'Pass the name of an existing remote, or add the remote first.',
+        examples: ["git remote add $this->remote git@example.com:my-team/my-project.git"],
+      );
+    }
+  }
+
+  /**
    * Fails unless the project is ready to build.
    */
-  private function checkProject(string $sourceBranch, ?string $buildBranch): void {
-    $topLevel = trim($this->run(['git', 'rev-parse', '--show-toplevel'])['stdout']);
+  private function checkProject(): void {
+    $topLevel = $this->git(['rev-parse', '--show-toplevel']);
     if (realpath($topLevel) !== realpath($this->projectRoot)) {
       throw new DrupitoBuildException('This folder is not the root of the Git repository.', fix: 'Run this from the root:', fixLines: ["cd $topLevel"]);
     }
-
-    $status = ['git', 'status', '--porcelain', '-z', ...($this->ignoreUntracked ? ['--untracked-files=no'] : [])];
-    $uncommitted = array_values(array_filter(
-      $this->splitNul($this->run($status)['stdout']),
-      static fn(string $entry): bool => ($entry[1] ?? '') !== 'D' || array_intersect(explode('/', substr($entry, 3)), self::NOT_SYNCED_NAMES) === [],
-    ));
-    if ($uncommitted !== []) {
-      $tracked = array_filter($uncommitted, static fn(string $entry): bool => !str_starts_with($entry, '??'));
-      $rerun = $this->commandWithOptions . ' --ignore-untracked';
-      throw $tracked === []
-        ? new DrupitoBuildException(
-          'Untracked files found:',
-          [...$this->listPaths($uncommitted), '', 'Only committed files are included. Use --ignore-untracked to exclude the untracked files.'],
-          'Commit what you\'d like included. For everything else, use the --ignore-untracked flag to ignore.',
-          examples: ['git add --all && git commit --message="Add new files"', '', '# Alternatively, to EXCLUDE untracked files:', $rerun],
-        )
-        : new DrupitoBuildException(
-          'Uncommitted changes found:',
-          [...$this->listPaths($uncommitted), '', 'Only committed changes are included. Use git stash and/or use --ignore-untracked to exclude the uncommitted changes.'],
-          'Commit what you\'d like included. For everything else, use `git stash` and the --ignore-untracked flag to ignore.',
-          examples: ['git add --all && git commit --message="Describe the changes"', '', '# Alternatively, to EXCLUDE untracked & modified files:', 'git stash && ' . $rerun],
-        );
-    }
-
-    if ($this->remote !== NULL) {
-      $this->checkRemoteName($this->remote);
-    }
-
+    $this->checkNothingUncommitted();
     $this->checkSubmodulesHaveFiles($this->projectRoot);
     if (!isset($this->composerJson['require']['drush/drush'])) {
       throw new DrupitoBuildException(
@@ -517,41 +537,74 @@ final class DrupitoBuildCommitter {
         ['composer require drush/drush'],
       );
     }
+    $this->checkBuildNames();
+  }
 
-    $this->checkBuildNames($sourceBranch, $buildBranch);
+  /**
+   * Fails when there are uncommitted changes or untracked files.
+   */
+  private function checkNothingUncommitted(): void {
+    $status = ['status', '--porcelain', '-z', ...($this->ignoreUntracked ? ['--untracked-files=no'] : [])];
+    // Deleting a file that is excluded from the build anyway is not a change.
+    $uncommitted = array_values(array_filter(
+      $this->gitList($status),
+      static fn(string $entry): bool => ($entry[1] ?? '') !== 'D' || array_intersect(explode('/', substr($entry, 3)), self::EXCLUDED_FILE_NAMES) === [],
+    ));
+    if ($uncommitted === []) {
+      return;
+    }
+    $onlyUntracked = array_filter($uncommitted, static fn(string $entry): bool => !str_starts_with($entry, '??')) === [];
+    $rerun = $this->commandWithOptions . ' --ignore-untracked';
+    if ($onlyUntracked) {
+      throw new DrupitoBuildException(
+        'Untracked files found:',
+        [...$this->listPaths($uncommitted), '', 'Only committed files are included. Use --ignore-untracked to exclude the untracked files.'],
+        'Commit what you\'d like included. For everything else, use the --ignore-untracked flag to ignore.',
+        examples: ['git add --all && git commit --message="Add new files"', '', '# Alternatively, to EXCLUDE untracked files:', $rerun],
+      );
+    }
+    throw new DrupitoBuildException(
+      'Uncommitted changes found:',
+      [...$this->listPaths($uncommitted), '', 'Only committed changes are included. Use git stash and/or use --ignore-untracked to exclude the uncommitted changes.'],
+      'Commit what you\'d like included. For everything else, use `git stash` and the --ignore-untracked flag to ignore.',
+      examples: ['git add --all && git commit --message="Describe the changes"', '', '# Alternatively, to EXCLUDE untracked & modified files:', 'git stash && ' . $rerun],
+    );
   }
 
   /**
    * Fails when the build branch or tag cannot be created or updated.
    */
-  private function checkBuildNames(string $sourceBranch, ?string $buildBranch): void {
-    if ($buildBranch !== NULL) {
-      $this->checkName('branch', 'refs/heads/', $buildBranch);
-      if ($buildBranch === $sourceBranch) {
+  private function checkBuildNames(): void {
+    $command = DrupitoBuildMessage::command();
+    $branch = $this->buildBranch;
+    if ($branch !== NULL) {
+      $this->checkName('branch', $branch);
+      if ($branch === $this->sourceBranch) {
         throw new DrupitoBuildException(
-          "--branch cannot be $sourceBranch: that is the branch being built.",
-          fix: 'Choose another name, or pass --branch on its own to use ' . $sourceBranch . self::BUILD_SUFFIX . '.',
-          examples: [DrupitoBuildMessage::command() . ' --branch', DrupitoBuildMessage::command() . ' --branch=staging-build'],
+          "--branch cannot be $branch: that is the branch being built.",
+          fix: 'Choose another name, or pass --branch alone to use ' . $branch . self::BUILD_SUFFIX . '.',
+          examples: ["$command --branch", "$command --branch=staging-build"],
         );
       }
-      if (str_contains($this->run(['git', 'worktree', 'list', '--porcelain'])['stdout'] . "\n", "branch refs/heads/$buildBranch\n")) {
+      if (str_contains($this->git(['worktree', 'list', '--porcelain']) . "\n", "branch refs/heads/$branch\n")) {
         throw new DrupitoBuildException(
-          "The branch $buildBranch is checked out in another worktree, so it cannot be updated.",
+          "The branch $branch is checked out in another worktree, so it cannot be updated.",
           fix: 'Check out a different branch in that worktree, then run this again.',
           examples: ['git -C ../other-worktree checkout main'],
         );
       }
     }
 
-    if ($this->buildTag !== NULL) {
-      $this->checkName('tag', 'refs/tags/', $this->buildTag);
-      if ($this->resolveRef('refs/tags/' . $this->buildTag) !== NULL) {
+    $tag = $this->buildTag;
+    if ($tag !== NULL) {
+      $this->checkName('tag', $tag);
+      if ($this->resolveRef('refs/tags/' . $tag) !== NULL) {
         throw new DrupitoBuildException(
-          "The tag $this->buildTag already exists.",
-          ['A tag Drupito has deployed must not move.'],
-          'Choose another name with --tag=NAME, or pass --tag on its own to name it after the current time.',
+          "The tag $tag already exists.",
+          ['Tag names must be unique.'],
+          'Choose another name with --tag=NAME, or pass --tag alone for a timestamp name.',
           [DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE],
-          examples: [DrupitoBuildMessage::command() . ' --tag=1.0.5', DrupitoBuildMessage::command() . ' --tag'],
+          examples: ["$command --tag=1.0.5", "$command --tag"],
         );
       }
     }
@@ -563,17 +616,22 @@ final class DrupitoBuildCommitter {
    * @param string $kind
    *   "tag" or "branch": the name of the option that sets the name.
    */
-  private function checkName(string $kind, string $refPrefix, string $name): void {
+  private function checkName(string $kind, string $name): void {
+    $isTag = $kind === 'tag';
+    $fixLines = $isTag ? [DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE] : [];
+    $examples = [DrupitoBuildMessage::command() . ($isTag ? ' --tag=1.0.5' : ' --branch=staging-build')];
+
     if (strlen($name) > self::NAME_MAX_LENGTH) {
       throw new DrupitoBuildException(
         sprintf('The %s name "%s" is too long: %d characters.', $kind, $name, strlen($name)),
         [sprintf('Drupito accepts at most %d.', self::NAME_MAX_LENGTH)],
         "Choose a shorter name with --$kind=NAME.",
-        $kind === 'tag' ? [DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE] : [],
-        examples: [$this->getNameExample($kind)],
+        $fixLines,
+        $examples,
       );
     }
-    if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9./-]*$#', $name) || $this->run(['git', 'check-ref-format', $refPrefix . $name], mustSucceed: FALSE)['exit'] !== 0) {
+    $ref = ($isTag ? 'refs/tags/' : 'refs/heads/') . $name;
+    if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9./-]*$#', $name) || $this->tryGit(['check-ref-format', $ref]) === NULL) {
       throw new DrupitoBuildException(
         "The $kind name \"$name\" is not valid.",
         [
@@ -582,34 +640,23 @@ final class DrupitoBuildCommitter {
           "No part between slashes can be empty, start with '.' or end in '.lock'.",
         ],
         "Choose another name with --$kind=NAME.",
-        $kind === 'tag' ? [DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE] : [],
-        examples: [$this->getNameExample($kind)],
+        $fixLines,
+        $examples,
       );
     }
-  }
-
-  /**
-   * Returns a command that sets a valid tag or branch name.
-   *
-   * @param string $kind
-   *   "tag" or "branch".
-   */
-  private function getNameExample(string $kind): string {
-    return DrupitoBuildMessage::command() . ($kind === 'tag' ? ' --tag=1.0.5' : ' --branch=staging-build');
   }
 
   /**
    * Returns the checked-out branch, or fails when it cannot be built.
    */
   private function getSourceBranch(): string {
-    $result = $this->run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'], mustSucceed: FALSE);
-    if ($result['exit'] !== 0) {
+    $branch = $this->tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if ($branch === NULL) {
       throw new DrupitoBuildException('No branch is checked out (detached HEAD).', fix: 'Check out the branch to build, then run this again.', examples: ['git checkout main']);
     }
-    $branch = trim($result['stdout']);
     if ($this->isBuildCommit('HEAD')) {
       throw new DrupitoBuildException(
-        "$branch is a build branch, made by this script.",
+        "$branch is a build branch created by this command.",
         fix: 'Check out the source branch it was built from, then run this again.',
         examples: ['git checkout ' . (str_ends_with($branch, self::BUILD_SUFFIX) ? substr($branch, 0, -strlen(self::BUILD_SUFFIX)) : 'main')],
       );
@@ -618,17 +665,16 @@ final class DrupitoBuildCommitter {
   }
 
   /**
-   * Returns the commit the new build follows, or NULL for a first build.
+   * Returns the previous build's commit, or NULL for a first build.
    *
-   * The local build branch is used when there is one, otherwise the copy
-   * fetched from the source branch's remote.
+   * The local build branch wins over the remote's copy of it.
    */
-  private function findPreviousBuild(string $sourceBranch, ?string $buildBranch): ?string {
-    if ($buildBranch === NULL) {
+  private function findPreviousBuild(?string $remote): ?string {
+    $branch = $this->buildBranch;
+    if ($branch === NULL) {
       return NULL;
     }
-    $remote = $this->getRemoteName($sourceBranch);
-    $refs = ['refs/heads/' . $buildBranch, ...($remote === NULL ? [] : ['refs/remotes/' . $remote . '/' . $buildBranch])];
+    $refs = ['refs/heads/' . $branch, ...($remote === NULL ? [] : ['refs/remotes/' . $remote . '/' . $branch])];
     foreach ($refs as $ref) {
       $commit = $this->resolveRef($ref);
       if ($commit === NULL) {
@@ -636,10 +682,10 @@ final class DrupitoBuildCommitter {
       }
       if (!$this->isBuildCommit($commit)) {
         throw new DrupitoBuildException(
-          "The branch $buildBranch already exists and was not made by this script.",
-          ["The last commit of $ref has no \"" . self::SOURCE_TRAILER . ':" line.'],
+          "The branch $branch already exists and was not created by this command.",
+          ["The last commit of $ref has no \"" . self::DRUPITO_COMMIT_IDENTIFIER . ':" line.'],
           'Rename or delete that branch, or build onto another one with --branch=NAME.',
-          examples: ["git branch --move $buildBranch $buildBranch-old", DrupitoBuildMessage::command() . ' --branch=staging-build'],
+          examples: ["git branch --move $branch $branch-old", DrupitoBuildMessage::command() . ' --branch=staging-build'],
         );
       }
       return $commit;
@@ -648,52 +694,30 @@ final class DrupitoBuildCommitter {
   }
 
   /**
-   * Returns whether this script made the commit.
+   * Returns whether the commit is a build made by this command.
    */
   private function isBuildCommit(string $commit): bool {
     $message = $this->run(['git', 'log', '-1', '--format=%B', $commit])['stdout'];
-    return preg_match('/^' . preg_quote(self::SOURCE_TRAILER, '/') . ': [0-9a-f]{40,64}$/m', $message) === 1;
+    return preg_match('/^' . self::DRUPITO_COMMIT_IDENTIFIER . ': [0-9a-f]{40,64}$/m', $message) === 1;
   }
 
   /**
-   * Returns the remote to push the build to, or NULL when there is no telling.
-   *
-   * It is the remote remembered in the Git config, otherwise the one the
-   * source branch tracks, otherwise "origin", otherwise the only remote there
-   * is.
+   * Returns the remote saved with --set-remote, or NULL.
    */
-  private function getRemoteName(string $sourceBranch): ?string {
-    $remotes = $this->getRemoteNames();
-    $tracked = trim($this->run(['git', 'config', '--get', "branch.$sourceBranch.remote"], mustSucceed: FALSE)['stdout']);
-    foreach ([$this->getConfiguredRemoteName(), $tracked, 'origin'] as $name) {
-      if (in_array($name, $remotes, TRUE)) {
-        return $name;
-      }
-    }
-    return count($remotes) === 1 ? $remotes[0] : NULL;
-  }
-
-  /**
-   * Returns the remote remembered in the Git config, or NULL when none is.
-   */
-  private function getConfiguredRemoteName(): ?string {
-    $name = trim($this->run(['git', 'config', '--local', '--get', self::CONFIG_REMOTE_NAME], mustSucceed: FALSE)['stdout']);
+  private function getRemoteName(): ?string {
+    $name = $this->tryGit(['config', '--local', '--get', self::CONFIG_REMOTE_NAME]);
     return $name === '' ? NULL : $name;
   }
 
-  /**
-   * @return list<string>
-   */
   private function getRemoteNames(): array {
-    return array_values(array_filter(explode("\n", $this->run(['git', 'remote'])['stdout'])));
+    return array_values(array_filter(explode("\n", $this->git(['remote']))));
   }
 
   /**
    * Returns the commit a ref points to, or NULL when the ref does not exist.
    */
   private function resolveRef(string $ref): ?string {
-    $result = $this->run(['git', 'rev-parse', '--verify', '--quiet', $ref . '^{commit}'], mustSucceed: FALSE);
-    return $result['exit'] === 0 ? trim($result['stdout']) : NULL;
+    return $this->tryGit(['rev-parse', '--verify', '--quiet', $ref . '^{commit}']);
   }
 
   /**
@@ -701,16 +725,16 @@ final class DrupitoBuildCommitter {
    */
   private function createBuildDir(string $sourceCommit): string {
     $buildDir = sys_get_temp_dir() . '/drupito-build-' . bin2hex(random_bytes(6));
-    $this->run(['git', 'worktree', 'add', '--quiet', '--detach', $buildDir, $sourceCommit]);
+    $this->git(['worktree', 'add', '--quiet', '--detach', $buildDir, $sourceCommit]);
     return (string) realpath($buildDir);
   }
 
   private function removeBuildDir(string $buildDir): void {
-    $this->run(['git', 'worktree', 'remove', '--force', $buildDir], mustSucceed: FALSE);
+    $this->tryGit(['worktree', 'remove', '--force', $buildDir]);
     if (is_dir($buildDir)) {
       $this->removePath($buildDir);
     }
-    $this->run(['git', 'worktree', 'prune'], mustSucceed: FALSE);
+    $this->tryGit(['worktree', 'prune']);
   }
 
   /**
@@ -718,13 +742,11 @@ final class DrupitoBuildCommitter {
    *
    * An auth.json kept out of Git is not in the build folder, so its content
    * is passed in COMPOSER_AUTH instead of being copied there.
-   *
-   * @return array<string, string>
    */
   private function getComposerEnvironment(): array {
     $environment = getenv();
     $authFile = $this->projectRoot . '/auth.json';
-    if (!isset($environment['COMPOSER_AUTH']) && is_file($authFile) && !$this->isTracked('auth.json', $this->projectRoot)) {
+    if (!isset($environment['COMPOSER_AUTH']) && is_file($authFile) && !$this->isTracked('auth.json')) {
       $environment['COMPOSER_AUTH'] = (string) file_get_contents($authFile);
     }
     return $environment;
@@ -734,73 +756,60 @@ final class DrupitoBuildCommitter {
    * Deletes every `.git` below the build folder's own.
    */
   private function removeNestedGit(string $buildDir): void {
-    $nested = [];
-    $directory = new RecursiveDirectoryIterator($buildDir, FilesystemIterator::SKIP_DOTS);
-    $filter = new RecursiveCallbackFilterIterator($directory, static function (SplFileInfo $file) use (&$nested, $buildDir): bool {
-      if ($file->getFilename() !== '.git') {
-        return !$file->isLink();
+    $removed = [];
+    foreach ($this->walk($buildDir) as $file) {
+      if ($file->getFilename() === '.git' && $file->getPath() !== $buildDir) {
+        $removed[] = substr($file->getPathname(), strlen($buildDir) + 1);
       }
-      if ($file->getPath() !== $buildDir) {
-        $nested[] = $file->getPathname();
-      }
-      return FALSE;
-    });
-    iterator_count(new RecursiveIteratorIterator($filter));
-
-    foreach ($nested as $path) {
-      $this->removePath($path);
     }
-    $this->printPaths('Removed %d nested .git:', 'Found none.', $nested, $buildDir);
+    foreach ($removed as $path) {
+      $this->removePath($buildDir . '/' . $path);
+    }
+    $this->printPaths('Removed %d nested .git:', $removed);
   }
 
   /**
-   * Deletes the text files that describe the installed software.
-   *
-   * Without a web root in composer.json, only the INSTALL.<database> files
-   * are removed.
+   * Deletes what EXCLUDED_FILE_NAMES and EXCLUDED_DIRS name.
    */
-  private function removeDocumentationFiles(string $buildDir): void {
-    $webRoot = $this->getWebRoot();
-    $webRootPattern = '/(' . implode('|', self::DOCUMENTATION_FILE_NAMES) . ')\.(md|txt)$/';
-
-    $directory = new RecursiveDirectoryIterator($buildDir, FilesystemIterator::SKIP_DOTS);
-    $filter = new RecursiveCallbackFilterIterator($directory, static fn(SplFileInfo $file): bool => $file->getFilename() !== '.git' && !($file->isDir() && $file->isLink()));
-    $files = new RecursiveIteratorIterator($filter);
+  private function removeExcludedFiles(string $buildDir): void {
     $removed = [];
-    foreach ($files as $file) {
-      if (!$file->isFile()) {
-        continue;
-      }
+    foreach ($this->walk($buildDir) as $file) {
       $name = $file->getFilename();
-      $path = $files->getSubPathname();
-      $inWebRoot = $webRoot !== NULL && str_starts_with($path, $webRoot);
-      $isCoreText = $inWebRoot && str_starts_with($path, $webRoot . 'core/') && str_ends_with($name, '.txt') && $name !== 'LICENSE.txt';
-      $isWebRootDocumentation = $inWebRoot && preg_match($webRootPattern, $name) === 1;
-      if ($isCoreText || $isWebRootDocumentation || preg_match('/INSTALL\.[a-z]+\.(md|txt)$/', $name) === 1) {
+      $path = substr($file->getPathname(), strlen($buildDir) + 1);
+      $isExcludedDir = $file->isDir() && array_intersect([$name, '/' . $path], self::EXCLUDED_DIRS) !== [];
+      if ($isExcludedDir || in_array($name, self::EXCLUDED_FILE_NAMES, TRUE)) {
+        // Removed now, so the walk does not go inside a removed folder.
+        $this->removePath($file->getPathname());
         $removed[] = $path;
       }
     }
+    $this->printPaths('Removed %d excluded files:', $removed);
+  }
 
-    foreach ($removed as $path) {
-      unlink($buildDir . '/' . $path);
+  /**
+   * Yields everything under a folder, as SplFileInfo.
+   *
+   * Does not look inside `.git` or symlinked folders.
+   */
+  private function walk(string $directory): Generator {
+    foreach (new FilesystemIterator($directory) as $file) {
+      yield $file;
+      if ($file->isDir() && !$file->isLink() && $file->getFilename() !== '.git') {
+        yield from $this->walk($file->getPathname());
+      }
     }
-    $this->printPaths('Removed %d documentation files:', 'Found none.', $removed);
   }
 
   /**
    * Deletes a file, symlink or folder tree without following symlinks.
    */
   private function removePath(string $path): void {
-    if (is_link($path) || is_file($path)) {
+    if (is_link($path) || !is_dir($path)) {
       unlink($path);
       return;
     }
-    $children = new RecursiveIteratorIterator(
-      new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
-      RecursiveIteratorIterator::CHILD_FIRST,
-    );
-    foreach ($children as $child) {
-      $child->isDir() && !$child->isLink() ? rmdir($child->getPathname()) : unlink($child->getPathname());
+    foreach (new FilesystemIterator($path) as $child) {
+      $this->removePath($child->getPathname());
     }
     rmdir($path);
   }
@@ -808,13 +817,14 @@ final class DrupitoBuildCommitter {
   /**
    * Returns the problems in the staged build that would break the deployment.
    *
-   * @return list<string>
+   * @return string[]
    *   One formatted error for each problem.
    */
   private function findProblems(string $buildDir): array {
     $problems = [];
+    $index = $this->getIndexPaths($buildDir);
 
-    $gitlinks = $this->getIndexPaths(self::GITLINK_MODE, $buildDir);
+    $gitlinks = $index[self::GITLINK_MODE] ?? [];
     if ($gitlinks !== []) {
       $problems[] = DrupitoBuildMessage::error(
         'The build has nested Git repositories (gitlinks).',
@@ -823,7 +833,7 @@ final class DrupitoBuildCommitter {
     }
 
     $absoluteLinks = array_values(array_filter(
-      $this->getIndexPaths(self::SYMLINK_MODE, $buildDir),
+      $index[self::SYMLINK_MODE] ?? [],
       static fn(string $path): bool => str_starts_with((string) readlink($buildDir . '/' . $path), '/'),
     ));
     if ($absoluteLinks !== []) {
@@ -835,12 +845,10 @@ final class DrupitoBuildCommitter {
       );
     }
 
-    $missing = array_values(array_filter(
-      [$this->getVendorDir() . '/autoload.php', $this->getVendorDir() . '/bin/drush', ...array_filter([$this->getSettingsFile()])],
-      fn(string $path): bool => !$this->isTracked($path, $buildDir),
-    ));
+    $required = [$this->getVendorDir() . '/autoload.php', $this->getVendorDir() . '/bin/drush', ...array_filter([$this->getSettingsFile()])];
+    $missing = array_values(array_diff($required, $this->gitList(['ls-files', '-z', '--', ...$required], $buildDir)));
     if ($missing !== []) {
-      $problems[] = DrupitoBuildMessage::error('The build does not have files Drupito needs.', $this->listPaths($missing));
+      $problems[] = DrupitoBuildMessage::error('The build is missing files Drupito needs:', $this->listPaths($missing));
     }
     return $problems;
   }
@@ -852,7 +860,7 @@ final class DrupitoBuildCommitter {
    * are, so the submodules inside it are not looked at.
    */
   private function checkSubmodulesHaveFiles(string $repositoryDir): void {
-    foreach ($this->getIndexPaths(self::GITLINK_MODE, $repositoryDir) as $submodule) {
+    foreach ($this->getIndexPaths($repositoryDir)[self::GITLINK_MODE] ?? [] as $submodule) {
       $submoduleDir = $repositoryDir . '/' . $submodule;
       if (file_exists($submoduleDir . '/.git')) {
         $this->checkSubmodulesHaveFiles($submoduleDir);
@@ -860,7 +868,7 @@ final class DrupitoBuildCommitter {
       elseif (!$this->lenient && !$this->hasFiles($submoduleDir)) {
         throw new DrupitoBuildException(
           'A submodule has no files:',
-          [...$this->listPaths([$submoduleDir]), '', 'Without its files, Drupito would deploy it as an empty folder.'],
+          [$this->relativePath($submoduleDir), '', 'Without its files, Drupito would deploy it as an empty folder.'],
           'Fetch the submodule\'s files. To build without them, use the --lenient flag.',
           examples: [
             'git submodule update --init --recursive',
@@ -874,10 +882,9 @@ final class DrupitoBuildCommitter {
   }
 
   /**
-   * Copies the files of every submodule, at any depth.
+   * Copies the files of every submodule, at any depth, into the build.
    *
-   * A submodule with a `.git` gives its committed files. One without gives
-   * the files in its folder as they are, and none when the folder is empty.
+   * With a `.git`: its committed files. Without: whatever is in its folder.
    *
    * @param string $repositoryDir
    *   The checkout whose submodules are copied.
@@ -885,21 +892,21 @@ final class DrupitoBuildCommitter {
    *   The folder in the build that holds that checkout's files.
    */
   private function copySubmoduleFiles(string $repositoryDir, string $targetDir): void {
-    $submodules = $this->getIndexPaths(self::GITLINK_MODE, $repositoryDir);
+    $submodules = $this->getIndexPaths($repositoryDir)[self::GITLINK_MODE] ?? [];
     $copied = [];
     foreach ($submodules as $submodule) {
       $submoduleDir = $repositoryDir . '/' . $submodule;
       $submoduleTarget = $targetDir . '/' . $submodule;
-      $shownPath = $this->listPaths([$submoduleDir])[0];
+      $shownPath = $this->relativePath($submoduleDir);
       if (file_exists($submoduleDir . '/.git')) {
-        $this->run(['git', 'checkout-index', '--all', '--force', '--prefix=' . $submoduleTarget . '/'], directory: $submoduleDir);
+        $this->git(['checkout-index', '--all', '--force', '--prefix=' . $submoduleTarget . '/'], $submoduleDir);
         $this->copySubmoduleFiles($submoduleDir, $submoduleTarget);
-        $copied[] = $submoduleDir;
+        $copied[] = $shownPath;
       }
       elseif ($this->hasFiles($submoduleDir)) {
         $this->copyTree($submoduleDir, $submoduleTarget);
-        echo DrupitoBuildMessage::note("The submodule $shownPath has no .git.", ['The build has the files in its folder, exactly as they are.']);
-        $copied[] = $submoduleDir;
+        echo DrupitoBuildMessage::note("The submodule $shownPath has no .git.", ['Its folder is copied into the build as-is.']);
+        $copied[] = $shownPath;
       }
       else {
         echo DrupitoBuildMessage::note("The submodule $shownPath has no files.", ['It is left out of the build (--lenient).']);
@@ -909,7 +916,7 @@ final class DrupitoBuildCommitter {
       unlink($targetDir . '/.gitmodules');
     }
     if ($copied !== []) {
-      $this->printPaths('Copied the files of these submodules:', '', $copied);
+      $this->printPaths('Copied submodule files:', $copied);
     }
   }
 
@@ -927,17 +934,13 @@ final class DrupitoBuildCommitter {
     if (!is_dir($target)) {
       mkdir($target, 0777, TRUE);
     }
-    $entries = new RecursiveIteratorIterator(
-      new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS),
-      RecursiveIteratorIterator::SELF_FIRST,
-    );
-    foreach ($entries as $entry) {
-      $copy = $target . '/' . $entries->getSubPathname();
+    foreach (new FilesystemIterator($source) as $entry) {
+      $copy = $target . '/' . $entry->getFilename();
       if ($entry->isLink()) {
         symlink((string) readlink($entry->getPathname()), $copy);
       }
       elseif ($entry->isDir()) {
-        mkdir($copy);
+        $this->copyTree($entry->getPathname(), $copy);
       }
       else {
         copy($entry->getPathname(), $copy);
@@ -953,7 +956,7 @@ final class DrupitoBuildCommitter {
     foreach (['composer.json', 'composer.lock'] as $file) {
       if (!file_exists($buildDir . '/' . $file)) {
         copy($this->projectRoot . '/' . $file, $buildDir . '/' . $file);
-        echo DrupitoBuildMessage::note("$file is not in Git.", ['The build uses the one in this folder.']);
+        echo DrupitoBuildMessage::note("$file is not in Git.", ['The build uses your local copy.']);
       }
     }
   }
@@ -969,18 +972,19 @@ final class DrupitoBuildCommitter {
     if ($settings === NULL || file_exists($buildDir . '/' . $settings)) {
       return;
     }
-    if (is_file($this->projectRoot . '/' . $settings)) {
-      if (!is_dir(dirname($buildDir . '/' . $settings))) {
-        mkdir(dirname($buildDir . '/' . $settings), 0777, TRUE);
-      }
-      copy($this->projectRoot . '/' . $settings, $buildDir . '/' . $settings);
-      echo DrupitoBuildMessage::note("$settings is not in Git.", ['The build has the one in this folder, exactly as it is.']);
-      return;
-    }
+    $target = $buildDir . '/' . $settings;
+    $local = $this->projectRoot . '/' . $settings;
     $default = dirname($settings) . '/default.settings.php';
-    if (is_file($buildDir . '/' . $default)) {
-      copy($buildDir . '/' . $default, $buildDir . '/' . $settings);
-      echo DrupitoBuildMessage::note("There is no $settings.", ["The build has a copy of $default."]);
+    if (is_file($local)) {
+      if (!is_dir(dirname($target))) {
+        mkdir(dirname($target), 0777, TRUE);
+      }
+      copy($local, $target);
+      echo DrupitoBuildMessage::note("$settings is not in Git.", ['The build uses your local copy as-is.']);
+    }
+    elseif (is_file($buildDir . '/' . $default)) {
+      copy($buildDir . '/' . $default, $target);
+      echo DrupitoBuildMessage::note("There is no $settings.", ["The build uses a copy of $default."]);
     }
   }
 
@@ -988,20 +992,11 @@ final class DrupitoBuildCommitter {
    * Returns the path of settings.php, or NULL if the web root is not set.
    */
   private function getSettingsFile(): ?string {
-    $webRoot = $this->getWebRoot();
-    return $webRoot === NULL ? NULL : $webRoot . 'sites/default/settings.php';
-  }
-
-  /**
-   * Returns the Drupal web root with a trailing slash, or NULL if not set.
-   */
-  private function getWebRoot(): ?string {
     $webRoot = $this->composerJson['extra']['drupal-scaffold']['locations']['web-root'] ?? NULL;
     if (!is_string($webRoot)) {
       return NULL;
     }
-    $webRoot = $this->normalizeFolder($webRoot);
-    return $webRoot === '' ? '' : $webRoot . '/';
+    return ltrim($this->normalizeFolder($webRoot) . '/sites/default/settings.php', '/');
   }
 
   /**
@@ -1019,47 +1014,36 @@ final class DrupitoBuildCommitter {
   }
 
   /**
-   * Returns the paths in a worktree's index that have the given file mode.
+   * Returns the paths in a worktree's index, grouped by file mode.
    *
-   * @return list<string>
+   * @return array<int|string, string[]>
    */
-  private function getIndexPaths(string $mode, string $directory): array {
+  private function getIndexPaths(string $directory): array {
     $paths = [];
-    foreach ($this->splitNul($this->run(['git', 'ls-files', '-z', '--stage'], directory: $directory)['stdout']) as $entry) {
+    foreach ($this->gitList(['ls-files', '-z', '--stage'], $directory) as $entry) {
       [$meta, $path] = explode("\t", $entry, 2);
-      if (str_starts_with($meta, $mode . ' ')) {
-        $paths[] = $path;
-      }
+      $paths[substr($meta, 0, 6)][] = $path;
     }
     return $paths;
   }
 
-  private function isTracked(string $path, string $directory): bool {
-    return $this->run(['git', 'ls-files', '--error-unmatch', '--', $path], mustSucceed: FALSE, directory: $directory)['exit'] === 0;
+  private function isTracked(string $path): bool {
+    return $this->tryGit(['ls-files', '--error-unmatch', '--', $path]) !== NULL;
   }
 
   /**
-   * @return list<string>
+   * Returns the path relative to the project root, if it is inside it.
    */
-  private function splitNul(string $output): array {
-    return array_values(array_filter(explode("\0", $output), static fn(string $item): bool => $item !== ''));
+  private function relativePath(string $path): string {
+    $root = $this->projectRoot . '/';
+    return str_starts_with($path, $root) ? substr($path, strlen($root)) : $path;
   }
 
   /**
-   * Returns up to MAX_LISTED paths, relative to the root, and how many more.
-   *
-   * @param list<string> $paths
-   * @param string|null $root
-   *   The folder absolute paths are shown relative to; the project root if NULL.
-   *
-   * @return list<string>
+   * Returns up to MAX_LISTED paths, and how many more there are.
    */
-  private function listPaths(array $paths, ?string $root = NULL): array {
-    $root = ($root ?? $this->projectRoot) . '/';
-    $lines = array_map(
-      static fn(string $path): string => str_starts_with($path, $root) ? substr($path, strlen($root)) : $path,
-      array_slice($paths, 0, self::MAX_LISTED),
-    );
+  private function listPaths(array $paths): array {
+    $lines = array_slice($paths, 0, self::MAX_LISTED);
     if (count($paths) > self::MAX_LISTED) {
       $lines[] = sprintf('... and %d more', count($paths) - self::MAX_LISTED);
     }
@@ -1071,12 +1055,9 @@ final class DrupitoBuildCommitter {
    *
    * @param string $heading
    *   The heading, with %d for the number of paths.
-   * @param list<string> $paths
-   * @param string|null $root
-   *   The folder absolute paths are shown relative to; the project root if NULL.
    */
-  private function printPaths(string $heading, string $none, array $paths, ?string $root = NULL): void {
-    echo $paths === [] ? $none . "\n" : sprintf($heading, count($paths)) . "\n\n" . DrupitoBuildMessage::indent($this->listPaths($paths, $root));
+  private function printPaths(string $heading, array $paths): void {
+    echo $paths === [] ? "Found none.\n" : sprintf($heading, count($paths)) . "\n\n" . DrupitoBuildMessage::indent($this->listPaths($paths));
   }
 
   private function step(string $title): void {
@@ -1084,23 +1065,48 @@ final class DrupitoBuildCommitter {
   }
 
   /**
+   * Runs git and returns its trimmed output; fails when git does.
+   */
+  private function git(array $arguments, ?string $directory = NULL): string {
+    return trim($this->run(['git', ...$arguments], $directory)['stdout']);
+  }
+
+  /**
+   * Runs git and returns its trimmed output, or NULL when git fails.
+   */
+  private function tryGit(array $arguments, ?string $directory = NULL): ?string {
+    $result = $this->run(['git', ...$arguments], $directory, mustSucceed: FALSE);
+    return $result['exit'] === 0 ? trim($result['stdout']) : NULL;
+  }
+
+  /**
+   * Runs git with -z and returns the entries of its output.
+   *
+   * @return string[]
+   */
+  private function gitList(array $arguments, ?string $directory = NULL): array {
+    $output = $this->run(['git', ...$arguments], $directory)['stdout'];
+    return array_values(array_filter(explode("\0", $output), static fn(string $entry): bool => $entry !== ''));
+  }
+
+  /**
    * Runs a command without a shell.
    *
-   * @param list<string> $command
-   * @param bool $stream
-   *   TRUE to show the command's output as it runs instead of capturing it.
-   * @param bool $mustSucceed
-   *   TRUE to throw when the command exits with an error.
+   * @param string[] $command
    * @param string|null $directory
    *   The folder to run in; the project root if NULL.
-   * @param array<string, string>|null $environment
+   * @param bool $mustSucceed
+   *   TRUE to throw when the command exits with an error.
+   * @param bool $stream
+   *   TRUE to show the command's output as it runs instead of capturing it.
+   * @param array|null $environment
    *   The command's environment; this process's if NULL.
    *
    * @return array{exit: int, stdout: string}
    */
-  private function run(array $command, bool $stream = FALSE, bool $mustSucceed = TRUE, ?string $directory = NULL, ?array $environment = NULL): array {
+  private function run(array $command, ?string $directory = NULL, bool $mustSucceed = TRUE, bool $stream = FALSE, ?array $environment = NULL): array {
     $stderr = tmpfile();
-    $descriptors = $stream ? [0 => STDIN, 1 => STDOUT, 2 => STDERR] : [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => $stderr];
+    $descriptors = $stream ? [STDIN, STDOUT, STDERR] : [['file', '/dev/null', 'r'], ['pipe', 'w'], $stderr];
     $process = proc_open($command, $descriptors, $pipes, $directory ?? $this->projectRoot, $environment);
     if ($process === FALSE) {
       throw new DrupitoBuildException('This command could not be started:', [implode(' ', $command)]);
@@ -1109,7 +1115,7 @@ final class DrupitoBuildCommitter {
     $exit = proc_close($process);
     if ($exit !== 0 && $mustSucceed) {
       rewind($stderr);
-      $output = $stream ? ['Its output is above.'] : explode("\n", trim($stdout . stream_get_contents($stderr)));
+      $output = $stream ? ['See its output above.'] : explode("\n", trim($stdout . stream_get_contents($stderr)));
       throw new DrupitoBuildException(sprintf('This command failed (exit %d):', $exit), [implode(' ', $command), '', ...$output]);
     }
     return ['exit' => $exit, 'stdout' => $stdout];
@@ -1118,102 +1124,110 @@ final class DrupitoBuildCommitter {
 }
 
 /**
- * Runs `drupito deploy`.
- *
- * @param list<string> $arguments
- *   The arguments after `deploy`.
- *
- * @return int
- *   The exit code.
+ * Runs `drupito deploy` with the arguments after `deploy`; returns the exit code.
  */
 function drupito_deploy(array $arguments): int {
-  foreach ([DrupitoBuildCommitter::CONFIG_LAST_BUILD_TAG, DrupitoBuildCommitter::CONFIG_LAST_BUILD_BRANCH] as $key) {
-    exec('git config --local --unset-all ' . escapeshellarg($key) . ' 2>/dev/null');
-  }
-
   $command = DrupitoBuildMessage::command();
-  $usageExamples = ["$command --tag=1.0.5", "$command --branch", "$command --test"];
+  $usageExamples = ["$command --set-remote=origin", "$command --tag=1.0.5 --push", "$command --tag ---push", "$command --branch --push", "$command --test"];
+  $usageFix = 'Pass one or more of:';
   $optionsHelp = [
-    '--tag[=NAME]        Create a tag on the build. Default name: YYYYMMDDHHMMSS-build',
-    '--branch[=NAME]     Commit the build on a branch. Default name: <current branch>-build',
-    '--test              Build and check only; create nothing',
+    '--tag[=NAME]        Create a deployable tag. Default name: YYYYMMDDHHMMSS-build',
+    '--branch[=NAME]     Create a deployable branch. Default name: <current branch>-build',
+    '--test              Validate a deployment; create nothing',
+    '--set-remote=NAME   Store the Git remote to push to',
+    '--push              Push the current deployment to the stored remote',
+    '',
+    'Options for --tag, --branch and --test:',
     '--message=TEXT      First line of the commit message',
     '--ignore-untracked  Build even when there are untracked files',
-    '--lenient           Build even when a submodule has no files, leaving it out',
-    '--set-remote=NAME   Remember the Git remote builds are pushed to; works on its own too',
+    '--lenient           Build even when a submodule has no files',
     '',
     DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE,
   ];
-  $options = ['message' => NULL, 'tag' => NULL, 'branch' => NULL, 'test' => FALSE, 'ignore-untracked' => FALSE, 'lenient' => FALSE, 'set-remote' => NULL];
-  $remaining = $arguments;
-  while ($remaining !== []) {
-    $argument = array_shift($remaining);
-    if (preg_match('/^--(message|tag|branch|set-remote)(?:=(.*))?$/s', $argument, $matches)) {
-      $hasNextValue = !isset($matches[2]) && $remaining !== [] && !str_starts_with($remaining[0], '--');
-      $value = $hasNextValue ? array_shift($remaining) : ($matches[2] ?? NULL);
-      if ($value === '' || ($value === NULL && in_array($matches[1], ['message', 'set-remote'], TRUE))) {
-        fwrite(STDERR, match ($matches[1]) {
-          'message' => DrupitoBuildMessage::error(
-            '--message needs a value.',
-            fix: "Remove --message for an autogenerated message, or pass it with a value --message='Description'.",
-            examples: ["$command --tag=1.0.5", $command . ' --tag=1.0.5 --message="Release 1.0.5"'],
-          ),
-          'tag' => DrupitoBuildMessage::error(
-            '--tag= has no name after the "=".',
-            fix: 'Add a name after the "=", or pass --tag on its own to name it after the current time.',
-            fixLines: [DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE],
-            examples: ["$command --tag=1.0.5", "$command --tag"],
-          ),
-          'branch' => DrupitoBuildMessage::error(
-            '--branch= has no name after the "=".',
-            fix: 'Add a name after the "=", or pass --branch on its own to use <current branch>-build.',
-            examples: ["$command --branch=staging-build", "$command --branch"],
-          ),
-          'set-remote' => DrupitoBuildMessage::error(
-            '--set-remote needs the name of a Git remote.',
-            fix: 'Pass it with a name --set-remote=NAME, or remove --set-remote to keep the remote already chosen.',
-            examples: ["$command --tag=1.0.5 --set-remote=origin"],
-          ),
-        });
-        return 2;
-      }
-      $options[$matches[1]] = $value ?? '';
-    }
-    elseif (in_array($argument, ['--test', '--ignore-untracked', '--lenient'], TRUE)) {
-      $options[substr($argument, 2)] = TRUE;
-    }
-    else {
-      fwrite(STDERR, DrupitoBuildMessage::error("Unknown option: $argument", fix: 'Use these flags, with at least one of the first three:', fixLines: $optionsHelp, examples: $usageExamples));
-      return 2;
-    }
-  }
-  $builds = $options['tag'] !== NULL || $options['branch'] !== NULL || $options['test'];
-  if (!$builds && $options['set-remote'] === NULL) {
-    fwrite(STDERR, DrupitoBuildMessage::error('None of --tag, --branch or --test was passed.', fix: 'Pass at least one of the first three flags:', fixLines: $optionsHelp, examples: $usageExamples));
-    return 2;
-  }
 
   try {
+    $options = ['message' => NULL, 'tag' => NULL, 'branch' => NULL, 'set-remote' => NULL, 'test' => FALSE, 'ignore-untracked' => FALSE, 'lenient' => FALSE, 'push' => FALSE];
+    $remaining = $arguments;
+    while ($remaining !== []) {
+      $argument = array_shift($remaining);
+      if (in_array($argument, ['--test', '--ignore-untracked', '--lenient', '--push'], TRUE)) {
+        $options[substr($argument, 2)] = TRUE;
+        continue;
+      }
+      if (!preg_match('/^--(message|tag|branch|set-remote)(?:=(.*))?$/s', $argument, $matches)) {
+        throw DrupitoBuildException::usage("Unknown option: $argument", $usageFix, $optionsHelp, $usageExamples);
+      }
+      // The value is after the "=", or is the next argument: --tag NAME.
+      $name = $matches[1];
+      $value = $matches[2] ?? NULL;
+      if ($value === NULL && $remaining !== [] && !str_starts_with($remaining[0], '-')) {
+        $value = array_shift($remaining);
+      }
+      // --tag and --branch work without a value, but not with an empty one
+      // (--tag= or --tag "").
+      if ($value === '' || ($value === NULL && in_array($name, ['message', 'set-remote'], TRUE))) {
+        throw drupito_missing_value_error($name, $command);
+      }
+      $options[$name] = $value ?? '';
+    }
+    $builds = $options['tag'] !== NULL || $options['branch'] !== NULL || $options['test'];
+    if (!$builds && $options['set-remote'] === NULL && !$options['push']) {
+      throw DrupitoBuildException::usage('Expected --tag, --branch, --test, --set-remote or --push.', $usageFix, $optionsHelp, $usageExamples);
+    }
+    if ($options['test'] && $options['push']) {
+      throw DrupitoBuildException::usage('--test and --push cannot be used together.', '--test creates nothing to push. Remove one of the two.', examples: ["$command --test", "$command --tag=1.0.5 --push"]);
+    }
+
+    // Shown in "run it again" examples, which add these two flags themselves.
+    $rerunArguments = array_diff($arguments, ['--ignore-untracked', '--lenient']);
+    $quote = static fn(string $argument): string => preg_match('#^[\w=./-]+$#', $argument) ? $argument : escapeshellarg($argument);
     $committer = new DrupitoBuildCommitter(
       projectRoot: (string) getcwd(),
       commitMessage: $options['message'],
       tag: $options['tag'],
       branch: $options['branch'],
-      commit: !$options['test'],
+      test: $options['test'],
       ignoreUntracked: $options['ignore-untracked'],
       lenient: $options['lenient'],
       remote: $options['set-remote'],
-      commandWithOptions: implode(' ', [$command, ...array_map(
-        static fn(string $argument): string => preg_match('#^[\w=./-]+$#', $argument) ? $argument : escapeshellarg($argument),
-        array_values(array_diff($arguments, ['--ignore-untracked', '--lenient'])),
-      )]),
+      push: $options['push'],
+      commandWithOptions: implode(' ', [$command, ...array_map($quote, $rerunArguments)]),
     );
-    return $builds ? $committer->execute() : $committer->setRemoteOnly();
+    return $builds ? $committer->execute() : $committer->executeWithoutBuild();
   }
   catch (DrupitoBuildException $exception) {
     fwrite(STDERR, $exception->getMessage());
-    return 1;
+    return $exception->getCode();
   }
+}
+
+/**
+ * Returns the error for an option that was passed without its value.
+ */
+function drupito_missing_value_error(string $option, string $command): DrupitoBuildException {
+  return match ($option) {
+    'message' => DrupitoBuildException::usage(
+      '--message cannot be passed without a value.',
+      "Remove --message or pass it with a value --message='Description'.",
+      examples: ["$command --tag=1.0.5", $command . ' --tag=1.0.5 --message="1.0.5: Security updates and bug fixes"'],
+    ),
+    'tag' => DrupitoBuildException::usage(
+      '--tag= called with "=" but no name provided.',
+      'Call --tag without "=", or add a name after the "="',
+      [DrupitoBuildMessage::TAGS_FOR_LIVE_NOTE],
+      ["$command --tag=1.0.5", "$command --tag"],
+    ),
+    'branch' => DrupitoBuildException::usage(
+      '--branch= called with "=" but no name provided.',
+      'Call --branch without "=", or add a name after the "="',
+      examples: ["$command --branch=sprint-5-build", "$command --branch"],
+    ),
+    'set-remote' => DrupitoBuildException::usage(
+      '--set-remote expects the name of a Git remote.',
+      'Pass it with a name --set-remote=NAME . If you do not know your remote name, run "git remote".',
+      examples: ["$command --tag=1.0.5 --set-remote=origin"],
+    ),
+  };
 }
 
 /**
@@ -1223,8 +1237,7 @@ function drupito_usage(): string {
   $command = DrupitoBuildMessage::baseCommand();
   return "Usage: $command <command> [options]\n\n"
     . "Commands:\n"
-    . "  deploy   Build the current branch into a commit Drupito can host, as a tag or a branch\n\n"
-    . "Run a command without options to see its options: $command deploy\n";
+    . "  deploy   Creates a new branch (--branch) or tag (--tag) that can be deployed to Drupito\n\n";
 }
 
 $arguments = array_slice($argv, 1);
