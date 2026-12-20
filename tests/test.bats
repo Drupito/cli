@@ -40,17 +40,15 @@ setup() {
 }
 
 health_checks() {
-  # Do something useful here that verifies the add-on
-
-  # You can check for specific information in headers:
-  # run curl -sfI https://${PROJNAME}.ddev.site
-  # assert_output --partial "HTTP/2 200"
-  # assert_output --partial "test_header"
-
-  # Or check if some command gives expected output:
-  DDEV_DEBUG=true run ddev launch
+  # The command is there and lists deploy.
+  run ddev drupito
   assert_success
-  assert_output --partial "FULLURL https://${PROJNAME}.ddev.site"
+  assert_output --partial "deploy"
+
+  # deploy runs: without options it lists them and fails.
+  run ddev drupito deploy
+  assert_failure
+  assert_output --partial "Create a tag on the build"
 }
 
 teardown() {

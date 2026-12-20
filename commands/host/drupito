@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+
+#ddev-generated
+## Description: Drupito tools. "deploy" builds the current branch into a commit Drupito can host, as a tag or a branch
+## Usage: drupito deploy [--tag[=NAME]] [--branch[=NAME]] [--test] [--message=TEXT] [--ignore-untracked] [--lenient] [--set-remote=NAME]
+## Example: "ddev drupito deploy --tag=1.4.0"
+
+# Installed by the Drupito DDEV add-on, together with .ddev/drupito/drupito.
+#
+# Runs that file in the web container, so it uses the project's PHP and
+# Composer. The container's Git has no identity of its own, so commits are
+# authored with the name and email configured on this host.
+
+set -euo pipefail
+cd "$DDEV_APPROOT"
+
+identity=()
+name="$(git config user.name || true)"
+email="$(git config user.email || true)"
+if [[ -n "$name" ]]; then
+  identity+=("GIT_AUTHOR_NAME=$name" "GIT_COMMITTER_NAME=$name")
+fi
+if [[ -n "$email" ]]; then
+  identity+=("GIT_AUTHOR_EMAIL=$email" "GIT_COMMITTER_EMAIL=$email")
+fi
+
+# /mnt/ddev_config is the project's .ddev folder inside the container.
+ddev exec --quiet --raw --dir /var/www/html -- env DRUPITO_COMMAND="ddev drupito" ${identity[@]+"${identity[@]}"} php /mnt/ddev_config/drupito/drupito "$@"

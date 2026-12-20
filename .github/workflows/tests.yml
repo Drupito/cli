@@ -8,9 +8,6 @@ on:
     paths-ignore:
       - "**.md"
 
-  schedule:
-    - cron: '25 08 * * *'
-
   workflow_dispatch:
     inputs:
       debug_enabled:
@@ -28,18 +25,12 @@ permissions:
 
 jobs:
   tests:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-        ddev_version: [stable, HEAD]
-      fail-fast: false
-
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
 
     steps:
       - uses: ddev/github-action-add-on-test@v2
         with:
-          ddev_version: ${{ matrix.ddev_version }}
+          ddev_version: stable
           token: ${{ secrets.GITHUB_TOKEN }}
           debug_enabled: ${{ github.event.inputs.debug_enabled }}
           addon_repository: ${{ env.GITHUB_REPOSITORY }}

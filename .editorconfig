@@ -13,3 +13,6 @@ trim_trailing_whitespace = false
 
 [*.{bats,sh,yml,yaml}]
 indent_size = 2
+
+[{commands/**,drupito/drupito}]
+indent_size = 2

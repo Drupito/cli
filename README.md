@@ -3,47 +3,66 @@
 [![last commit](https://img.shields.io/github/last-commit/Drupito/cli)](https://github.com/Drupito/cli/commits)
 [![release](https://img.shields.io/github/v/release/Drupito/cli)](https://github.com/Drupito/cli/releases/latest)
 
-# DDEV Cli
+# Drupito CLI
 
 ## Overview
 
-This add-on integrates Cli into your [DDEV](https://ddev.com/) project.
+This repository serves two purposes:
+1. Provides CLI script(s) for interacting with Drupito's consumer-friendly Drupal hosting plattform.
+2. Adds the `ddev drupito` command to your [DDEV](https://ddev.com/) project.
 
-## Installation
+## With DDEV
+
+### Installation
 
 ```bash
-ddev add-on get Drupito/cli
-ddev restart
+ddev add-on get drupito/cli
 ```
 
 After installation, make sure to commit the `.ddev` directory to version control.
 
-## Usage
+### Usage with DDEV
+
+`ddev drupito deploy` creates a deployment-ready git tag (`--tag`) or branch (`--branch`) based on the currently checked-out branch of a Drupal project.
+
+## Without DDEV
+
+The same tool is a Composer package:
+
+### Installation
+
+```bash
+composer require --dev drupito/cli
+vendor/bin/drupito deploy --tag=1.4.0
+```
+
+### Usage without DDEV
+
+`vendor/bin/drupito deploy` creates a deployment-ready git tag (`--tag`) or branch (`--branch`) based on the currently checked-out branch of a Drupal project.
+
+## Detailed Usage
+
+The following examples demonstrate how to use the commands. The same flags can be used with the non-DDEV commands as well.
 
 | Command | Description |
 | ------- | ----------- |
-| `ddev describe` | View service status and used ports for Cli |
-| `ddev logs -s cli` | Check Cli logs |
-| `ddev ssh -s cli` | Open a shell in the Cli container |
+| `ddev drupito` | List the Drupito commands |
+| `ddev drupito deploy --tag=1.4.0` | Build the current branch and tag the build `1.4.0` |
+| `ddev drupito deploy --branch` | Build the current branch onto `<current branch>-build` |
+| `ddev drupito deploy --test` | Build and verify, then discard the result |
 
-## Advanced Customization
+Options of `deploy`:
 
-To change the Docker image:
-
-```bash
-ddev dotenv set .ddev/.env.cli --cli-docker-image="ddev/ddev-utilities:latest"
-ddev add-on get Drupito/cli
-ddev restart
-```
-
-Make sure to commit the `.ddev/.env.cli` file to version control.
-
-All customization options (use with caution):
-
-| Variable | Flag | Default |
-| -------- | ---- | ------- |
-| `CLI_DOCKER_IMAGE` | `--cli-docker-image` | `ddev/ddev-utilities:latest` |
+| Option | Description |
+| ------ | ----------- |
+| `--tag[=NAME]` | Create the tag NAME on the build commit. Without NAME: `YYYYMMDDHHMMSS-build` (UTC). Drupito's live environment deploys tags. |
+| `--branch[=NAME]` | Commit the build on the branch NAME. Without NAME: `<current branch>-build`. |
+| `--test` | Build and verify, then discard the result. |
+| `--set-remote=NAME` | Remember NAME as the Git remote builds are pushed to. |
+| `--message=TEXT` | First line of the commit message. |
+| `--ignore-untracked` | Build even when there are untracked files. They are not included in the build. |
+| `--lenient` | Do not throw an error even when a submodule's folder is empty. |
 
 ## Credits
 
-**Contributed and maintained by [@Drupito](https://github.com/Drupito)**
+**Contributed and maintained by [@Drupito](https://drupito.com)**
