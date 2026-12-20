@@ -11,6 +11,13 @@ This repository serves two purposes:
 1. Provides CLI script(s) for interacting with Drupito's consumer-friendly Drupal hosting plattform.
 2. Adds the `ddev drupito` command to your [DDEV](https://ddev.com/) project.
 
+You are the MVP! And this is Drupito CLI's MVP :). We recommend checking for updates periodically:
+
+```bash
+ddev add-on update drupito        # with DDEV
+composer update drupito/cli       # without DDEV
+```
+
 ## With DDEV
 
 ### Installation

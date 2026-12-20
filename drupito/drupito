@@ -119,6 +119,22 @@ final class DrupitoBuildMessage {
   }
 
   /**
+   * Returns the reminder to update, for how the user runs this file.
+   *
+   * Returns '' when it was shown in the last week; the time it was last shown
+   * is kept in the repository's local Git config.
+   */
+  public static function updateNote(): string {
+    $key = 'drupito.lastUpdateNote';
+    if (time() - (int) exec("git config --local --get $key 2>/dev/null") < 7 * 24 * 60 * 60) {
+      return '';
+    }
+    exec("git config --local $key " . time() . ' 2>/dev/null');
+    $update = str_starts_with(self::baseCommand(), 'ddev ') ? 'ddev add-on update drupito' : 'composer update drupito/cli';
+    return self::note("You are the MVP! And this is Drupito CLI's MVP :)", ['We recommend checking for updates periodically:', $update]);
+  }
+
+  /**
    * Returns the command the user runs a build with.
    */
   public static function command(): string {
@@ -1237,23 +1253,27 @@ function drupito_usage(): string {
   $command = DrupitoBuildMessage::baseCommand();
   return "Usage: $command <command> [options]\n\n"
     . "Commands:\n"
-    . "  deploy   Creates a new branch (--branch) or tag (--tag) that can be deployed to Drupito\n\n";
+    . "  deploy   Creates a new branch (--branch) or tag (--tag) that can be deployed to Drupito\n";
 }
 
 $arguments = array_slice($argv, 1);
 $subcommand = array_shift($arguments);
 switch ($subcommand) {
   case 'deploy':
-    exit(drupito_deploy($arguments));
+    $exit = drupito_deploy($arguments);
+    break;
 
   case NULL:
   case 'help':
   case '--help':
   case '-h':
     fwrite(STDOUT, drupito_usage());
-    exit(0);
+    $exit = 0;
+    break;
 
   default:
     fwrite(STDERR, DrupitoBuildMessage::error("Unknown command: $subcommand") . "\n" . drupito_usage());
-    exit(2);
+    $exit = 2;
 }
+fwrite($exit === 0 ? STDOUT : STDERR, DrupitoBuildMessage::updateNote());
+exit($exit);
