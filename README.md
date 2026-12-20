@@ -101,4 +101,4 @@ Options for `--tag`, `--branch` and `--test`:
 
 ## Credits
 
-**Contributed and maintained by [@Drupito](https://drupito.com)**
+**Contributed and maintained by [@drupito](https://drupito.com)**
