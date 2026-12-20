@@ -7,11 +7,11 @@
 
 ## Overview
 
-This repository serves two purposes:
-1. Provides CLI script(s) for interacting with Drupito's consumer-friendly Drupal hosting plattform.
-2. Adds the `ddev drupito` command to your [DDEV](https://ddev.com/) project.
+This repository provides CLI commands for interacting with the most consumer-friendly Drupal hosting platform, Drupito.
 
-You are the MVP! And this is Drupito CLI's MVP :). We recommend checking for updates periodically:
+You are the MVP! And this is Drupito CLI's MVP :). Unfortunately, we cannot blame AI for this pun.
+
+Because CLI updates are expected regularly, we recommend checking for updates periodically:
 
 ```bash
 ddev add-on update drupito        # with DDEV
@@ -28,9 +28,32 @@ ddev add-on get drupito/cli
 
 After installation, make sure to commit the `.ddev` directory to version control.
 
-### Usage with DDEV
+### Creating code deployments
 
-`ddev drupito deploy` creates a deployment-ready git tag (`--tag`) or branch (`--branch`) based on the currently checked-out branch of a Drupal project.
+If you are using a custom codebase on Drupito, you will use the `ddev drupito deploy` for pushing code. Specifically, create tags with (`--tag`) and branches  with (`--branch`); they are based on your currently checked-out branch.
+
+### Pushing/Pulling DB & File backups to Drupito
+
+As is standard in DDEV:
+- `ddev pull drupito` to download then import the latest backups (DB & files) from Drupito to local.
+- `ddev push drupito` creates new db & file backups from local and pushes them to Drupito _as backups_. Nothing on the Drupito site changes until you restore the backup from the Drupito UI. In the near future, support for restoring backups directly via CLI/MCP will be added.
+
+#### Initial setup for push/pull backups
+You need to:
+1. Create a site in Drupito (https://app.drupito.com)
+2. Create an API token in Drupito for the site (https://app.drupito.com/manage/api-tokens)
+
+Then add it to your environment:
+
+```bash
+ddev dotenv global set .ddev/.env.web.local --drupito-api-token=YOUR_DRUPITO_TOKEN
+# Per project: the site's machine name
+ddev dotenv set .ddev/.env.web --drupito-site=your_site
+ddev restart
+ddev pull drupito
+```
+
+More options are described at the top of `.ddev/providers/drupito.yaml`.
 
 ## Without DDEV
 
@@ -54,18 +77,18 @@ The following examples demonstrate how to use the commands. The same flags can b
 | Command | Description |
 | ------- | ----------- |
 | `ddev drupito` | List the Drupito commands |
-| `ddev drupito deploy --tag=1.4.0` | Build the current branch and tag the build `1.4.0` |
-| `ddev drupito deploy --branch` | Build the current branch onto `<current branch>-build` |
+| `ddev drupito deploy --tag=1.4.0 --push` | Build a tag (`1.4.0`) from current branch & push it|
+| `ddev drupito deploy --branch` | Build the current branch onto `<current branch>-build`; does not push |
 | `ddev drupito deploy --test` | Build and verify, then discard the result |
 
-`deploy` does one or more of these:
+`deploy` flags / usage:
 
 | Option | Description |
 | ------ | ----------- |
-| `--tag[=NAME]` | Create a deployable tag NAME. Without NAME: `YYYYMMDDHHMMSS-build` (UTC). Drupito's live environment deploys tags. |
+| `--tag[=NAME]` | Create a deployable tag NAME. Without NAME: `YYYYMMDDHHMMSS-build` (UTC). **Drupito's live environment ONLY accepts tags.** |
 | `--branch[=NAME]` | Create a deployable branch NAME. Without NAME: `<current branch>-build`. |
 | `--test` | Validate a deployment: build and verify, then discard the result. |
-| `--set-remote=NAME` | Set NAME as the Git remote deployments are pushed to. |
+| `--set-remote=NAME` | The Git remote deployments are pushed to (e.g. origin). |
 | `--push` | Push the last deployment's branch and tag to that remote. |
 
 Options for `--tag`, `--branch` and `--test`:

@@ -3,5 +3,18 @@ name: drupito
 project_files:
   - commands/host/drupito
   - drupito/drupito
+  - drupito/provider.yaml
 
 ddev_version_constraint: '>= v1.24.0'
+
+post_install_actions:
+  - |
+    #ddev-description:Add the Drupito provider for ddev pull and ddev push
+    # Adds providers/drupito.yaml if it does not already exist.
+    if [ -e providers/drupito.yaml ]; then
+      echo "providers/drupito.yaml already exists, not replacing it."
+    else
+      mkdir -p providers
+      cp drupito/provider.yaml providers/drupito.yaml
+      echo "Added providers/drupito.yaml"
+    fi

@@ -73,6 +73,17 @@ teardown() {
   health_checks
 }
 
+@test "an existing provider file is not replaced" {
+  set -eu -o pipefail
+  mkdir -p .ddev/providers
+  echo "# mine" > .ddev/providers/drupito.yaml
+  run ddev add-on get "${DIR}"
+  assert_success
+  assert_output --partial "left as it is"
+  run cat .ddev/providers/drupito.yaml
+  assert_output "# mine"
+}
+
 # bats test_tags=release
 @test "install from release" {
   set -eu -o pipefail
