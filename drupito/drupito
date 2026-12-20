@@ -6,6 +6,7 @@
  * MVP command line tool for Drupito.
  *
  *   drupito deploy [options]   Build HEAD into a deployable branch/tag.
+ *   drupito --version          Show the installed version.
  *
  * deploy
  * ------
@@ -1253,7 +1254,30 @@ function drupito_usage(): string {
   $command = DrupitoBuildMessage::baseCommand();
   return "Usage: $command <command> [options]\n\n"
     . "Commands:\n"
-    . "  deploy   Creates a new branch (--branch) or tag (--tag) that can be deployed to Drupito\n";
+    . "  deploy   Creates a new branch (--branch) or tag (--tag) that can be deployed to Drupito\n\n"
+    . "Options:\n"
+    . "  --version   Show the installed version\n";
+}
+
+/**
+ * Returns the installed version, or NULL when it is not recorded.
+ *
+ * Composer records it in vendor/composer/installed.php, DDEV in the add-on's
+ * manifest.yaml.
+ */
+function drupito_version(): ?string {
+  $composerFile = dirname(__DIR__, 3) . '/composer/installed.php';
+  if (is_file($composerFile)) {
+    $version = (include $composerFile)['versions']['drupito/cli']['pretty_version'] ?? NULL;
+    if (is_string($version)) {
+      return $version;
+    }
+  }
+  $ddevFile = dirname(__DIR__) . '/addon-metadata/drupito/manifest.yaml';
+  if (is_file($ddevFile) && preg_match('/^version:\s*"?([^"\s]+)"?\s*$/m', (string) file_get_contents($ddevFile), $matches)) {
+    return $matches[1];
+  }
+  return NULL;
 }
 
 $arguments = array_slice($argv, 1);
@@ -1261,6 +1285,11 @@ $subcommand = array_shift($arguments);
 switch ($subcommand) {
   case 'deploy':
     $exit = drupito_deploy($arguments);
+    break;
+
+  case '--version':
+    fwrite(STDOUT, 'drupito ' . (drupito_version() ?? '(unknown version)') . "\n");
+    $exit = 0;
     break;
 
   case NULL:
