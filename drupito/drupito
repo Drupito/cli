@@ -32,8 +32,9 @@
  *                    is `<source branch>-build`.
  *   --test           Validate a deployment: build and verify, then discard the
  *                    result.
- *   --set-remote=NAME
- *                    Set NAME as the Git remote deployments are pushed to.
+ *   --set-remote=NAME|URL
+ *                    Set the Git remote deployments are pushed to: a remote's
+ *                    NAME, or a URL (https:// or SSH).
  *   --push           Push the last deployment's branch and tag to that remote.
  *
  * Options for --tag, --branch and --test:
@@ -47,8 +48,8 @@
  * programs can read with `git config --get`:
  *   drupito.lastBuildTag     The tag the last build created.
  *   drupito.lastBuildBranch  The build branch the last build committed on.
- *   drupito.remoteName       The remote to push to: the one given with
- *                            --set-remote.
+ *   drupito.remoteName       The remote to push to, as given with
+ *                            --set-remote: a remote's name or a URL.
  * drupito.lastBuildTag and drupito.lastBuildBranch are cleared when a build
  * starts (before being repopulated as needed).
  *
@@ -532,16 +533,29 @@ final class DrupitoBuildCommitter {
   }
 
   /**
-   * Fails when the --set-remote remote does not exist.
+   * Fails unless --set-remote is an existing remote's name or a Git URL.
+   *
+   * URLs are https://, http://, ssh:// or git://, or SSH's short form
+   * [user@]host:path. Nothing that starts with "-" passes, so the value can
+   * never be read as an option of git push.
    */
   private function checkRemoteName(): void {
     $remotes = $this->getRemoteNames();
-    if (!in_array($this->remote, $remotes, TRUE)) {
+    if (in_array($this->remote, $remotes, TRUE)) {
+      return;
+    }
+    $isUrl = preg_match('#^(?:https?|ssh|git)://[^\s/]+/\S+$#', $this->remote) === 1
+      || preg_match('#^(?:[\w.-]+@)?\w[\w.-]*:(?!//)\S+$#', $this->remote) === 1;
+    if (!$isUrl) {
       throw new DrupitoBuildException(
-        "--set-remote=$this->remote is not a remote of this repository.",
+        "--set-remote=$this->remote is neither a remote of this repository nor a Git URL.",
         $remotes === [] ? ['This repository has no remotes.'] : ['Available remotes:', ...$remotes],
-        'Pass the name of an existing remote, or add the remote first.',
-        examples: ["git remote add $this->remote git@example.com:my-team/my-project.git"],
+        'Pass the name of an existing remote, or the URL to push to.',
+        examples: [
+          DrupitoBuildMessage::command() . ' --set-remote=origin',
+          DrupitoBuildMessage::command() . ' --set-remote=git@example.com:my-team/my-project.git',
+          DrupitoBuildMessage::command() . ' --set-remote=https://example.com/my-team/my-project.git',
+        ],
       );
     }
   }
@@ -710,7 +724,8 @@ final class DrupitoBuildCommitter {
     if ($branch === NULL) {
       return NULL;
     }
-    $refs = ['refs/heads/' . $branch, ...($remote === NULL ? [] : ['refs/remotes/' . $remote . '/' . $branch])];
+    $trackingRemote = $this->getTrackingRemote($remote);
+    $refs = ['refs/heads/' . $branch, ...($trackingRemote === NULL ? [] : ['refs/remotes/' . $trackingRemote . '/' . $branch])];
     foreach ($refs as $ref) {
       $commit = $this->resolveRef($ref);
       if ($commit === NULL) {
@@ -743,6 +758,25 @@ final class DrupitoBuildCommitter {
   private function getRemoteName(): ?string {
     $name = $this->tryGit(['config', '--local', '--get', self::CONFIG_REMOTE_NAME]);
     return $name === '' ? NULL : $name;
+  }
+
+  /**
+   * Returns the remote whose tracking refs hold $remote's branches, or NULL.
+   *
+   * $remote is a remote's name or a URL: for a URL, that is the remote with
+   * that URL, if there is one.
+   */
+  private function getTrackingRemote(?string $remote): ?string {
+    $remotes = $remote === NULL ? [] : $this->getRemoteNames();
+    if ($remote === NULL || in_array($remote, $remotes, TRUE)) {
+      return $remote;
+    }
+    foreach ($remotes as $name) {
+      if ($this->tryGit(['config', '--get', "remote.$name.url"]) === $remote) {
+        return $name;
+      }
+    }
+    return NULL;
   }
 
   private function getRemoteNames(): array {
@@ -1204,7 +1238,7 @@ function drupito_deploy(array $arguments): int {
     '--tag[=NAME]        Create a deployable tag. Default name: YYYYMMDDHHMMSS-build',
     '--branch[=NAME]     Create a deployable branch. Default name: <current branch>-build',
     '--test              Validate a deployment; create nothing',
-    '--set-remote=NAME   Store the Git remote to push to',
+    '--set-remote=REMOTE Store the Git remote (name or URL) to push to',
     '--push              Push the current deployment to the stored remote',
     '',
     'Options for --tag, --branch and --test:',
@@ -1293,9 +1327,9 @@ function drupito_missing_value_error(string $option, string $command): DrupitoBu
       examples: ["$command --branch=sprint-5-build", "$command --branch"],
     ),
     'set-remote' => DrupitoBuildException::usage(
-      '--set-remote expects the name of a Git remote.',
-      'Pass it with a name --set-remote=NAME . If you do not know your remote name, run "git remote".',
-      examples: ["$command --tag=1.0.5 --set-remote=origin"],
+      '--set-remote expects the name or URL of a Git remote.',
+      'Pass it with a name or URL --set-remote=REMOTE . If you do not know your remote name, run "git remote".',
+      examples: ["$command --tag=1.0.5 --set-remote=origin", "$command --tag=1.0.5 --set-remote=git@example.com:my-team/my-project.git"],
     ),
   };
 }

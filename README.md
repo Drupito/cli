@@ -88,7 +88,7 @@ The following examples demonstrate how to use the commands. The same flags can b
 | `--tag[=NAME]` | Create a deployable tag NAME. Without NAME: `YYYYMMDDHHMMSS-build` (UTC). **Drupito's live environment ONLY accepts tags.** |
 | `--branch[=NAME]` | Create a deployable branch NAME. Without NAME: `<current branch>-build`. |
 | `--test` | Validate a deployment: build and verify, then discard the result. |
-| `--set-remote=NAME` | The Git remote deployments are pushed to (e.g. origin). |
+| `--set-remote=NAME\|URL` | The Git remote deployments are pushed to: a remote's name (e.g. origin) or a URL (https:// or SSH). |
 | `--push` | Push the last deployment's branch and tag to that remote. |
 
 Options for `--tag`, `--branch` and `--test`:
