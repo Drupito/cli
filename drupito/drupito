@@ -192,7 +192,7 @@ final class DrupitoBuildCommitter {
    * Files to exclude from deployment.
    */
   private const EXCLUDED_FILE_NAMES = [
-    '.DS_Store', '.idea', // both not-synced by DDEV mutagen 
+    '.DS_Store', // not synced by DDEV mutagen
     'AUTHORS.txt', 'AUTHORS.md',
     'CHANGELOG.txt', 'CHANGELOG.md',
     'INSTALL.txt', 'INSTALL.md',
@@ -208,7 +208,11 @@ final class DrupitoBuildCommitter {
    * With a leading "/": that path from the repository root. Without: a folder
    * of that name anywhere.
    */
-  private const EXCLUDED_DIRS = ['.ddev'];
+  private const EXCLUDED_DIRS = [
+    '.ddev',
+    '.vscode',
+    '.idea', // not synced by DDEV mutagen
+  ];
 
   private const NAME_MAX_LENGTH = 20;
 
@@ -568,11 +572,20 @@ final class DrupitoBuildCommitter {
    */
   private function checkNothingUncommitted(): void {
     $status = ['status', '--porcelain', '-z', ...($this->ignoreUntracked ? ['--untracked-files=no'] : [])];
-    // Deleting a file that is excluded from the build anyway is not a change.
-    $uncommitted = array_values(array_filter(
-      $this->gitList($status),
-      static fn(string $entry): bool => ($entry[1] ?? '') !== 'D' || array_intersect(explode('/', substr($entry, 3)), self::EXCLUDED_FILE_NAMES) === [],
-    ));
+    $entries = $this->gitList($status);
+    $uncommitted = [];
+    for ($i = 0; $i < count($entries); $i++) {
+      $entry = $entries[$i];
+      $paths = [substr($entry, 3)]; // Strips the file status (uncommitted/modified)
+      // With -z (passed above), a rename or copy is followed by the path it came from.
+      if (array_intersect([$entry[0], $entry[1]], ['R', 'C']) !== []) {
+        $paths[] = $entries[++$i];
+      }
+      // Ignore changes that are excluded (see isExcludedPath)
+      if (array_filter($paths, static fn(string $path): bool => !self::isExcludedPath($path)) !== []) {
+        $uncommitted[] = $entry;
+      }
+    }
     if ($uncommitted === []) {
       return;
     }
@@ -588,7 +601,7 @@ final class DrupitoBuildCommitter {
     }
     throw new DrupitoBuildException(
       'Uncommitted changes found:',
-      [...$this->listPaths($uncommitted), '', 'Only committed changes are included. Use git stash and/or use --ignore-untracked to exclude the uncommitted changes.'],
+      [...$this->listPaths($uncommitted), '', 'Only committed changes are included in the build. Use git stash and --ignore-untracked to exclude the uncommitted changes.'],
       'Commit what you\'d like included. For everything else, use `git stash` and the --ignore-untracked flag to ignore.',
       examples: ['git add --all && git commit --message="Describe the changes"', '', '# Alternatively, to EXCLUDE untracked & modified files:', 'git stash && ' . $rerun],
     );
@@ -792,6 +805,27 @@ final class DrupitoBuildCommitter {
   }
 
   /**
+   * Whether a file/folder should be excluded from the build.
+   *
+   * @param string $path
+   *   Relative to the repository root; a trailing "/" marks a folder.
+   */
+  private static function isExcludedPath(string $path): bool {
+    $parts = explode('/', $path);
+    $folders = array_slice($parts, 0, -1);
+    if (in_array(end($parts), self::EXCLUDED_FILE_NAMES, TRUE)) {
+      return TRUE;
+    }
+    foreach (self::EXCLUDED_DIRS as $dir) {
+      $matches = str_starts_with($dir, '/') ? str_starts_with($path, substr($dir, 1) . '/') : in_array($dir, $folders, TRUE);
+      if ($matches) {
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+
+  /**
    * Deletes what EXCLUDED_FILE_NAMES and EXCLUDED_DIRS name.
    */
   private function removeExcludedFiles(string $buildDir): void {
@@ -800,7 +834,8 @@ final class DrupitoBuildCommitter {
       $name = $file->getFilename();
       $path = substr($file->getPathname(), strlen($buildDir) + 1);
       $isExcludedDir = $file->isDir() && array_intersect([$name, '/' . $path], self::EXCLUDED_DIRS) !== [];
-      if ($isExcludedDir || in_array($name, self::EXCLUDED_FILE_NAMES, TRUE)) {
+      $isExcludedFile = !$file->isDir() && in_array($name, self::EXCLUDED_FILE_NAMES, TRUE);
+      if ($isExcludedDir || $isExcludedFile) {
         // Removed now, so the walk does not go inside a removed folder.
         $this->removePath($file->getPathname());
         $removed[] = $path;
