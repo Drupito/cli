@@ -165,6 +165,11 @@ final class DrupitoBuildException extends RuntimeException {
 
 }
 
+enum DrupitoExecutableCommand: string {
+  case COMPOSER = 'composer';
+  case GIT = 'git';
+}
+
 /**
  * Builds a new tag or branch in a git worktree from the checked-out branch.
  */
@@ -338,7 +343,8 @@ final class DrupitoBuildCommitter {
 
     $this->step('Installing production packages');
     $this->run(
-      ['composer', 'install', '--no-dev', '--prefer-dist', '--optimize-autoloader', '--no-interaction'],
+      DrupitoExecutableCommand::COMPOSER,
+      ['install', '--no-dev', '--prefer-dist', '--optimize-autoloader', '--no-interaction'],
       $buildDir,
       stream: TRUE,
       environment: $this->getComposerEnvironment(),
@@ -440,7 +446,7 @@ final class DrupitoBuildCommitter {
 
     $this->step("Pushing to $remote");
     foreach ($names as $name) {
-      $this->run(['git', 'push', $remote, $name], stream: TRUE);
+      $this->git(['push', $remote, $name], stream: TRUE);
     }
     $pushed = array_filter([$branch ? 'Branch:  ' . $branch : NULL, $tag ? 'Tag:     ' . $tag : NULL]);
     echo DrupitoBuildMessage::success("Pushed to $remote.", $pushed);
@@ -465,12 +471,12 @@ final class DrupitoBuildCommitter {
       $this->buildTag === NULL ? NULL : 'HEAD:refs/tags/' . $this->buildTag,
     ]);
     foreach ($refs as $ref) {
-      $command = ['git', 'push', '--dry-run', '--quiet', $remote, $ref];
-      if ($this->run($command, mustSucceed: FALSE, stream: TRUE)['exit'] !== 0) {
+      $arguments = ['push', '--dry-run', '--quiet', $remote, $ref];
+      if ($this->tryGit($arguments, stream: TRUE) === NULL) {
         $usesDdev = str_starts_with(DrupitoBuildMessage::baseCommand(), 'ddev ');
         throw new DrupitoBuildException(
           "A test push to $remote failed.",
-          [implode(' ', $command), '', 'See its output above. Nothing was built.'],
+          ['git ' . implode(' ', $arguments), '', 'See its output above. Nothing was built.'],
           $usesDdev
             ? "You likely need to run 'ddev auth ssh' to authenticate before pushing. Alternatively, you can re-run the command without --push."
             : "Check that you can push to $remote. Alternatively, you can re-run the command without --push.",
@@ -714,7 +720,7 @@ final class DrupitoBuildCommitter {
    * Returns whether the commit is a build made by this command.
    */
   private function isBuildCommit(string $commit): bool {
-    $message = $this->run(['git', 'log', '-1', '--format=%B', $commit])['stdout'];
+    $message = $this->git(['log', '-1', '--format=%B', $commit]);
     return preg_match('/^' . self::DRUPITO_COMMIT_IDENTIFIER . ': [0-9a-f]{40,64}$/m', $message) === 1;
   }
 
@@ -1083,16 +1089,23 @@ final class DrupitoBuildCommitter {
 
   /**
    * Runs git and returns its trimmed output; fails when git does.
+   *
+   * @param bool $stream
+   *   TRUE to show git's output as it runs; then '' is returned.
    */
-  private function git(array $arguments, ?string $directory = NULL): string {
-    return trim($this->run(['git', ...$arguments], $directory)['stdout']);
+  private function git(array $arguments, ?string $directory = NULL, bool $stream = FALSE): string {
+    return trim($this->run(DrupitoExecutableCommand::GIT, $arguments, $directory, stream: $stream)['stdout']);
   }
 
   /**
    * Runs git and returns its trimmed output, or NULL when git fails.
+   *
+   * @param bool $stream
+   *   TRUE to show git's output as it runs; then '' is returned on success.
    */
-  private function tryGit(array $arguments, ?string $directory = NULL): ?string {
-    $result = $this->run(['git', ...$arguments], $directory, mustSucceed: FALSE);
+  private function tryGit(array $arguments, ?string $directory = NULL, bool $stream = FALSE): ?string {
+    // Not git(): that throws when git fails.
+    $result = $this->run(DrupitoExecutableCommand::GIT, $arguments, $directory, mustSucceed: FALSE, stream: $stream);
     return $result['exit'] === 0 ? trim($result['stdout']) : NULL;
   }
 
@@ -1102,14 +1115,18 @@ final class DrupitoBuildCommitter {
    * @return string[]
    */
   private function gitList(array $arguments, ?string $directory = NULL): array {
-    $output = $this->run(['git', ...$arguments], $directory)['stdout'];
+    // Not git(): trimming would remove the leading space of a status entry.
+    $output = $this->run(DrupitoExecutableCommand::GIT, $arguments, $directory)['stdout'];
     return array_values(array_filter(explode("\0", $output), static fn(string $entry): bool => $entry !== ''));
   }
 
   /**
    * Runs a command without a shell.
    *
-   * @param string[] $command
+   * @param DrupitoExecutableCommand $commandType
+   *   The program to run.
+   * @param string[] $commandArgs
+   *   Its arguments, without the program's name.
    * @param string|null $directory
    *   The folder to run in; the project root if NULL.
    * @param bool $mustSucceed
@@ -1121,7 +1138,8 @@ final class DrupitoBuildCommitter {
    *
    * @return array{exit: int, stdout: string}
    */
-  private function run(array $command, ?string $directory = NULL, bool $mustSucceed = TRUE, bool $stream = FALSE, ?array $environment = NULL): array {
+  private function run(DrupitoExecutableCommand $commandType, array $commandArgs, ?string $directory = NULL, bool $mustSucceed = TRUE, bool $stream = FALSE, ?array $environment = NULL): array {
+    $command = [$commandType->value, ...$commandArgs];
     $stderr = tmpfile();
     $descriptors = $stream ? [STDIN, STDOUT, STDERR] : [['file', '/dev/null', 'r'], ['pipe', 'w'], $stderr];
     $process = proc_open($command, $descriptors, $pipes, $directory ?? $this->projectRoot, $environment);
