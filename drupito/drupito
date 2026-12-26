@@ -132,7 +132,7 @@ final class DrupitoBuildMessage {
       return '';
     }
     exec("git config --local $key " . time() . ' 2>/dev/null');
-    $update = str_starts_with(self::baseCommand(), 'ddev ') ? 'ddev add-on update drupito' : 'composer update drupito/cli';
+    $update = getenv('IS_DDEV_PROJECT') ? 'ddev add-on get drupito/cli' : 'composer update drupito/cli';
     return self::note("You are the MVP! And this is Drupito CLI's MVP :)", ['We recommend checking for updates periodically:', $update]);
   }
 
@@ -548,9 +548,9 @@ final class DrupitoBuildCommitter {
       || preg_match('#^(?:[\w.-]+@)?\w[\w.-]*:(?!//)\S+$#', $this->remote) === 1;
     if (!$isUrl) {
       throw new DrupitoBuildException(
-        "--set-remote=$this->remote is neither a remote of this repository nor a Git URL.",
+        "$this->remote is neither a remote of this repository nor a Git URL.",
         $remotes === [] ? ['This repository has no remotes.'] : ['Available remotes:', ...$remotes],
-        'Pass the name of an existing remote, or the URL to push to.',
+        'Use --set-remote= to pass the name of an existing remote, or the URL to push to.',
         examples: [
           DrupitoBuildMessage::command() . ' --set-remote=origin',
           DrupitoBuildMessage::command() . ' --set-remote=git@example.com:my-team/my-project.git',
@@ -703,6 +703,14 @@ final class DrupitoBuildCommitter {
     $branch = $this->tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD']);
     if ($branch === NULL) {
       throw new DrupitoBuildException('No branch is checked out (detached HEAD).', fix: 'Check out the branch to build, then run this again.', examples: ['git checkout main']);
+    }
+    // After "git init", before the first commit is made
+    if ($this->resolveRef('HEAD') === NULL) {
+      throw new DrupitoBuildException(
+        "$branch has no commits yet.",
+        fix: 'Commit your project, then run this again.',
+        examples: ['git add --all && git commit --message="Initial commit"'],
+      );
     }
     if ($this->isBuildCommit('HEAD')) {
       throw new DrupitoBuildException(
